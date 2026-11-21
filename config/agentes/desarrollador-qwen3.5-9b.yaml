@@ -29,8 +29,8 @@ forzar_parametros: [reasoning_budget_tokens]
 motor:
   # El modelo admite 262144 tokens; 24576 mantiene un contexto moderado en la RX 6600 XT.
   ctx_size: 24576
-  batch_size: 512
-  ubatch_size: 256
+  batch_size: 1024
+  ubatch_size: 512
   # El binario elige cuántas capas caben en GPU y deja 512 MiB de margen.
   gpu_layers: "auto"
   threads: 4

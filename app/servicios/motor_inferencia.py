@@ -303,6 +303,8 @@ class MotorInferencia:
                 "del proyecto."
             )
 
+        logger.info("llama-server seleccionado: carpeta=%s", binario.parent.name)
+
         modelo = buscar_modelo(agente["modelo"])
 
         if modelo is None:

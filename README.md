@@ -678,6 +678,40 @@ La prueba usa el contexto que asigna `llama-bench` para cada prueba, no el `ctx_
 
 Para medir VRAM, observa la memoria dedicada de la GPU por separado, por ejemplo con el Administrador de tareas de Windows. Otros modelos, contextos, versiones y cargas del equipo pueden dar resultados distintos.
 
+### Barrido por perfil (21 de noviembre de 2026)
+
+Se compararon los GGUF de los cuatro perfiles en una RX 6600 XT de 8 GiB con Vulkan, `llama-bench` b12600 (`29b52d398`), seis hilos, flash attention `auto`, carga `mmap`, cachés K/V `q8_0` y 99 capas solicitadas en GPU. Cada caso se repitió tres veces con `-p 4096 -n 128`; `pp4096` mide procesamiento del prompt y `tg128` generación, por separado. Los valores muestran la media y la variación reportada por `llama-bench`.
+
+Para los tres perfiles Qwen se compararon `512/256` y `1024/512` (batch/ubatch):
+
+| Modelo | Batch/ubatch | Prompt `pp4096` (tokens/s) | Generación `tg128` (tokens/s) |
+|---|---:|---:|---:|
+| Qwen 3.5 4B | 512/256 | 559,88 ± 0,21 | 68,49 ± 0,12 |
+| Qwen 3.5 4B | 1024/512 | 572,02 ± 0,12 | 68,41 ± 0,05 |
+| Qwen 3.5 9B | 512/256 | 383,63 ± 0,15 | 41,00 ± 0,07 |
+| Qwen 3.5 9B | 1024/512 | 387,04 ± 0,13 | 40,88 ± 0,01 |
+| Qwen 2.5 Coder 7B | 512/256 | 169,67 ± 0,02 | 50,50 ± 0,01 |
+| Qwen 2.5 Coder 7B | 1024/512 | 169,79 ± 0,03 | 50,45 ± 0,01 |
+
+Para Gemma 4 E4B se probaron las seis combinaciones:
+
+| Batch | Ubatch | Prompt `pp4096` (tokens/s) | Generación `tg128` (tokens/s) |
+|---:|---:|---:|---:|
+| 512 | 256 | 858,91 ± 3,25 | 56,27 ± 0,01 |
+| 512 | 512 | 722,41 ± 0,56 | 56,25 ± 0,02 |
+| 1024 | 256 | 865,03 ± 2,29 | 56,24 ± 0,02 |
+| 1024 | 512 | 727,15 ± 0,56 | 56,14 ± 0,04 |
+| 2048 | 256 | 868,77 ± 2,26 | 56,16 ± 0,01 |
+| 2048 | 512 | 729,20 ± 0,50 | 56,18 ± 0,01 |
+
+En esta prueba, `1024/512` mejoró el prefill de Qwen 3.5 4B y 9B de forma modesta, pero no la generación; en Qwen 2.5 Coder 7B la diferencia fue mínima. En Gemma 4 E4B, `2048/256` tuvo el mayor prefill observado, mientras que usar `ubatch: 512` fue notablemente más lento. Por eso los perfiles quedaron con `1024/512` para Qwen 3.5, `512/256` para Qwen 2.5 Coder y `2048/256` para Gemma.
+
+Esta prueba usa un prompt de 4096 tokens, no llena los contextos de 24576/32768 de los perfiles, no mide el uso de RAM/VRAM durante la ejecución y solicita 99 capas en GPU. No reproduce el ajuste `gpu_layers: "auto"`/`--fit-target 512` del servidor ni incluye el proyector multimodal de Gemma; el rendimiento y el consumo pueden diferir con contextos largos o al descargar capas a CPU. Para repetir el barrido de Gemma, sustituye la ruta al GGUF:
+
+```powershell
+.\llama-b12600-bin-win-vulkan-x64\llama-bench.exe -m "C:\ruta\al\gemma-4-E4B-it-UD-Q4_K_XL.gguf" -p 4096 -n 128 -r 3 -b 512,1024,2048 -ub 256,512 -ngl 99 -ctk q8_0 -ctv q8_0 -t 6 -fa auto -lm mmap
+```
+
 ## Seguridad y alcance
 
 Por defecto, la API solo escucha en `127.0.0.1`, es decir, en el propio equipo. No la expongas directamente a Internet. Si configuras `API_KEY`, usa una clave privada y evita compartir el archivo `.env`.

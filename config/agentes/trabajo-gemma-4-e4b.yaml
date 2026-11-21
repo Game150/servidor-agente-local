@@ -24,9 +24,9 @@ forzar_parametros: [reasoning_budget_tokens]
 motor:
   # 32768 limita la caché; el ajuste automático puede descargar capas a CPU para dejar VRAM libre.
   ctx_size: 32768
-  # Según tu tabla de benchmarks en RX 6600 XT, 1024/512 da prácticamente el pico máximo (~571 tk/s)
-  batch_size: 1024
-  ubatch_size: 512
+  # Benchmark RX 6600 XT/Vulkan con prompt de 4096: 2048/256 dio el mejor prefill medido.
+  batch_size: 2048
+  ubatch_size: 256
   gpu_layers: "auto"
   threads: 6
   # Usa mmap y el proyector visual local.

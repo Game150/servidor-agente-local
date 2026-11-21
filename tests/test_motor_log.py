@@ -105,6 +105,41 @@ class LogDeCargaTests(unittest.TestCase):
         self.assertIn("Cargando modelo modelo-demo (agente=demo, ctx=4096)", salida)
         self.assertIn("Modelo cargado: modelo-demo (agente=demo,", salida)
 
+    def test_lanzar_registra_carpeta_del_llama_server(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            carpeta = Path(temporal) / "llama-b1382-windows-rocm-gfx103X-x64"
+            carpeta.mkdir()
+            binario = carpeta / "llama-server.exe"
+            agente = {
+                "id": "demo",
+                "modelo": "modelo-demo",
+                "motor": _validar_motor({}, "agente.yaml"),
+            }
+            motor = MotorInferencia()
+
+            with patch(
+                "app.servicios.motor_inferencia.resolver_llama_server",
+                return_value=binario,
+            ), patch(
+                "app.servicios.motor_inferencia.buscar_modelo",
+                return_value={"ruta": "modelo.gguf"},
+            ), patch(
+                "app.servicios.motor_inferencia._puerto_ocupado",
+                return_value=False,
+            ), patch(
+                "app.servicios.motor_inferencia.LOG_DIR",
+                Path(temporal) / "logs",
+            ), patch(
+                "app.servicios.motor_inferencia.subprocess.Popen",
+                return_value=SimpleNamespace(),
+            ), self.assertLogs("uvicorn.error", level="INFO") as registro:
+                motor._lanzar(agente)
+
+        self.assertIn(
+            "llama-server seleccionado: carpeta=llama-b1382-windows-rocm-gfx103X-x64",
+            "\n".join(registro.output),
+        )
+
     def test_batch_size_configurado_llega_al_motor_y_cambia_huella(self):
         anterior = _validar_motor({}, "agente.yaml")
         configurado = _validar_motor({"batch_size": 1024}, "agente.yaml")
