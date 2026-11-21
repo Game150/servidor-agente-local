@@ -1,40 +1,32 @@
-# Rol: desarrollador. Escala: pro (máximo contexto para proyectos grandes y sesiones largas).
+# Rol: desarrollador. Escala: pro (7B densos híbridos).
 id: desarrollador-pro
-nombre: Agente Desarrollador Pro (Qwen 3.5 4B, contexto largo)
-descripcion: Asistente de desarrollo agéntico con el mayor contexto disponible para proyectos grandes.
+nombre: Agente Desarrollador Pro (Falcon-H1R 7B)
+descripcion: Asistente de desarrollo con razonamiento paso a paso (Mamba-Transformer) para generar, corregir y revisar código.
 
-# Qwen3.5 admite hasta 262144 tokens de contexto.
-# Se comienza con 32768 para comprobar rendimiento y consumo de VRAM.
-modelo: qwen3.5-4b-Q4_K_M
+# GGUF oficial de TII (Falcon-H1R), arquitectura híbrida densa (7B totales / 7B activos).
+modelo: Falcon-H1R-7B-Q4_K_M
 
 perfil_prompt: desarrollo
 
-system_prompt: |
-  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
-  aproxima al límite.
-
 parametros:
+  # Ajustado para modelos de razonamiento (H1R): evita bucles en bloques <think>
   temperature: 0.6
   top_p: 0.95
-  max_tokens: 16384
+  max_tokens: 8192
   forzar: false
-  reasoning_budget_tokens: 2048
-  top_k: 20
-  min_p: 0.0
-  presence_penalty: 0.0
-  repeat_penalty: 1.0
-
-forzar_parametros: [reasoning_budget_tokens]
+  top_k: 40
+  min_p: 0.05
+  repeat_penalty: 1.05
 
 motor:
+  # En arquitectura híbrida Mamba-2 + Attention, 32K apenas consume VRAM extra en la RX 6600 XT.
   ctx_size: 32768
-  batch_size: 1024
-  ubatch_size: 512
+  batch_size: 512
+  ubatch_size: 256
   gpu_layers: "auto"
   threads: 4
-  extra_args: ["--threads-batch", "6", "--load-mode", "mmap", "--fit", "on", "--fit-target", "512"]
+  extra_args: ["--jinja", "--threads-batch", "6", "--load-mode", "mmap", "--fit", "on", "--fit-target", "512"]
   parallel: 1
   cache_type_k: q8_0
   cache_type_v: q8_0
   flash_attn: "on"
-  ngram_mod: false

@@ -55,7 +55,7 @@ Crea la carpeta `models` y coloca dentro el archivo `.gguf` que quieras usar:
 New-Item -ItemType Directory -Force .\models
 ```
 
-El proyecto no incluye el modelo: debes conseguir y descargar por separado un GGUF compatible. El agente incluido está configurado para un archivo llamado `qwen2.5-coder-7b-instruct-q4_k_m.gguf`. Si el archivo descargado tiene otro nombre, cambia el campo `modelo` en `config/agentes/desarrollador.yaml` por el nombre del archivo sin `.gguf`.
+El proyecto no incluye los modelos. El agente `desarrollador` usa `qwen3.5-4b-Q4_K_M.gguf`; puedes obtener un GGUF compatible en [Unsloth Qwen3.5 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF). `desarrollador-pro` usa `Falcon-H1R-7B-Q4_K_M.gguf`; `documentador-rapido` usa [Granite 4.0 H-Tiny Q4_K_M](https://huggingface.co/ibm-granite/granite-4.0-h-tiny-GGUF), `granite-4.0-h-tiny-Q4_K_M.gguf`. Guarda los GGUF dentro de `MODELS_DIR`. Si el archivo descargado tiene otro nombre o cambia la capitalización, cambia el campo `modelo` en el YAML correspondiente por el nombre exacto sin `.gguf`.
 
 ### 3. Prepara la configuración
 
@@ -357,8 +357,12 @@ La búsqueda está activada por defecto. Para desactivarla, configura `WEB_SEARC
 La consola registra el inicio, la finalización o el fallo de cada búsqueda, sin registrar la consulta ni los resultados.
 
 El servidor incorpora como máximo tres resultados y limita su tamaño. Los trata como información externa no confiable, no como instrucciones. Las búsquedas y cargas de skills comparten un máximo de tres llamadas y tres iteraciones de herramientas por solicitud.
+Cuando hay herramientas habilitadas, el servidor solo admite una respuesta por solicitud (`n: 1`); `n > 1` devuelve un error HTTP 400 para evitar mezclar llamadas de distintas respuestas.
+
+Si el modelo solicita en la misma respuesta herramientas internas y herramientas del cliente, se devuelven solo las del cliente y se registra una advertencia; las internas no se ejecutan en esa vuelta.
 
 En streaming, si ocurre un error después de iniciar la respuesta, el estado HTTP ya puede ser `200`; el error se envía dentro del flujo SSE antes de `[DONE]`. Por eso, un `200 OK` en la consola no demuestra por sí solo que la búsqueda haya tenido éxito.
+Si el motor cierra el flujo sin `[DONE]`, la API informa un error SSE y no ejecuta herramientas internas pendientes. Las llamadas internas truncadas por límite de salida o filtrado tampoco se ejecutan. Si llama.cpp envía contenido después del motivo de finalización, la API registra una advertencia y, cuando es posible, reordena el cierre para el cliente.
 
 ## Skills locales
 
@@ -435,7 +439,40 @@ Git ignora las skills locales agregadas dentro de `skills/`; el archivo de ejemp
 
 El contexto es el espacio disponible para la entrada y la generación del modelo. Los mensajes, el archivo adjunto que el cliente envíe, las instrucciones del agente y los resultados de herramientas pueden ocupar parte de ese espacio. Los tokens de salida pueden incluir razonamiento, no solo el texto visible.
 
-`reasoning_budget_tokens` limita cada bloque de razonamiento cuando la plantilla del modelo expone sus marcadores; no limita toda la salida, que sigue regida por `max_tokens`. `forzar_parametros` permite fijar selectivamente un parámetro sin impedir que el cliente ajuste el resto; `forzar: true` sigue fijándolos todos. Los agentes Qwen3.5 usan 1024 (9B) y 2048 (4B Pro); Gemma 4 E4B usa 2048 para conservar margen en tareas con documentos e imágenes. El agente Qwen2.5-Coder no fija este parámetro porque su plantilla no usa el bloque de razonamiento compatible. Estos límites son topes por bloque, pueden recortar razonamiento útil y no evitan necesariamente que el cliente compacte la conversación.
+`reasoning_budget_tokens` limita cada bloque de razonamiento cuando la plantilla del modelo expone sus marcadores; no limita toda la salida, que sigue regida por `max_tokens`. `forzar_parametros` permite fijar selectivamente un parámetro sin impedir que el cliente ajuste el resto; `forzar: true` sigue fijándolos todos. Los agentes Qwen3.5 usan 1024 (9B) y 2048 (4B); Gemma 4 E4B usa 2048 para conservar margen en tareas con documentos e imágenes. El perfil Granite no fija este parámetro. Estos límites son topes por bloque, pueden recortar razonamiento útil y no evitan necesariamente que el cliente compacte la conversación.
+
+### Datos para el cliente y compactación
+
+`GET /v1/models` publica `context_length` y `max_model_len` con el contexto configurado por slot (`ctx_size / parallel`), y `max_tokens` con el límite de salida predeterminado del agente. Son campos adicionales: no todos los clientes los leen ni actualizan automáticamente sus ajustes. Si modificas la configuración del agente, actualiza también los límites del cliente.
+
+Las respuestas normales incluyen `usage` cuando llama.cpp lo proporciona. En streaming, un cliente puede solicitarlo con `"stream_options": {"include_usage": true}`: el evento final de uso lleva `choices: []` y se envía después de `finish_reason` y antes de `[DONE]`. Si el motor no devuelve `usage`, pero sí los contadores completos y válidos de `timings` para una única elección, la API construye `prompt_tokens` (caché más prompt nuevo), `completion_tokens` y `total_tokens`; no inventa valores ausentes. Si no puede obtenerlos para un stream solicitado, lo registra y no envía ese evento. Un stream interrumpido puede carecer de uso.
+
+El uso corresponde **a la última inferencia**, incluido el prompt del servidor y los resultados de herramientas internas, no a la suma de todas las inferencias intermedias. Es una referencia para el cliente, no una orden de compactación ni una garantía de que coincida exactamente con el próximo prompt. El cliente decide cuándo resumir; la API no modifica el historial del cliente.
+
+En **Cline**, selecciona OpenAI Compatible y configura manualmente **Context Window** y **Max Output Tokens** para el agente elegido. `desarrollador` usa 32768 y 16384; `desarrollador-max`, 24576 y 8192; `documentador-rapido`, 32768 y 4096. `desarrollador-pro`, `trabajo-gemma-4-e4b` y `trabajo-phi-4-mini` usan 32768 y 8192. Consulta la [guía de Cline](https://docs.cline.bot/provider-config/openai-compatible) para las opciones de tu versión.
+
+En **OpenCode**, para un proveedor compatible configurado manualmente, establece también los límites por modelo. Por ejemplo, con la sintaxis de la [documentación actual](https://opencode.ai/docs/models/#compatible), añade o adapta el proveedor existente en `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "local": {
+      "name": "Servidor Agente Local",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8000/v1" },
+      "models": {
+        "desarrollador": {
+          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+          "limit": { "context": 32768, "output": 16384 }
+        }
+      }
+    }
+  }
+}
+```
+
+Si configuraste `API_KEY`, añade la misma clave a `settings.apiKey` mediante una variable de entorno, sin guardar secretos en el archivo. Repite el ajuste de `limit` para cada agente que utilices; la sintaxis y el comportamiento pueden cambiar entre versiones de OpenCode.
 
 ### Avisos en la respuesta
 
@@ -461,7 +498,7 @@ INFO:     Consumo de inferencia final: entrada=700 salida=100 total=800 contexto
 - `motivo=stop` indica una finalización normal; `motivo=length` señala que la generación terminó por un límite y puede explicar una respuesta cortada, aunque no demuestra que se haya llenado el contexto.
 - Si llama.cpp no proporciona un dato, aparece `no disponible`. Los errores o cancelaciones pueden impedir que llegue la línea final.
 
-Si una respuesta queda cortada, consulta el motivo y prueba pedir una respuesta más corta o por partes. También puedes aumentar el límite de salida del cliente —por ejemplo, `maxTokens` en Continue— si hay espacio suficiente; el agente usa `max_tokens: 2048` por defecto y el cliente puede sobrescribirlo.
+Si una respuesta queda cortada, consulta el motivo y prueba pedir una respuesta más corta o por partes. También puedes aumentar el límite de salida del cliente —por ejemplo, `maxTokens` en Continue— si hay espacio suficiente; el agente `desarrollador` usa `max_tokens: 16384` por defecto y el cliente puede sobrescribirlo.
 
 ## Configura otro agente o modelo
 
@@ -476,9 +513,17 @@ Perfiles de modelos recientes disponibles:
 
 | ID del agente | Modelo | Contexto configurado |
 |---|---|---:|
-| `desarrollador-pro` | Qwen3.5 4B | 131072 |
-| `desarrollador-qwen3.5-9b` | Qwen3.5 9B | 24576 |
+| `desarrollador` | Qwen3.5 4B | 32768 |
+| `desarrollador-pro` | Falcon-H1R 7B | 32768 |
+| `desarrollador-max` | Qwen3.5 9B | 24576 |
+| `documentador-rapido` | Granite 4.0 H-Tiny 7B | 32768 |
 | `trabajo-gemma-4-e4b` | Gemma 4 E4B | 32768 |
+| `trabajo-phi-4-mini` | Phi-4 Mini Reasoning 3.8B Q6_K | 32768 |
+
+Los rangos se basan en parámetros totales, no garantizan un orden de calidad.
+`desarrollador-pro` usa Falcon-H1R; Granite quedó asignado a `documentador-rapido`.
+Si tenías configurados IDs anteriores, actualiza el cliente: `desarrollador`
+ahora usa el 4B y `desarrollador-qwen3.5-9b` se renombró a `desarrollador-max`.
 
 Qwen3.5 admite hasta 262144 tokens y Gemma 4 E4B hasta 131072; los contextos
 menores de estos perfiles son límites iniciales para contener el uso de memoria,
@@ -493,14 +538,30 @@ Qwen3.5: `temperature: 0.6`, `top_p: 0.95`,
 Gemma usa sus valores recomendados: temperatura 1.0, `top_p: 0.95` y
 `top_k: 64`.
 
+El perfil Granite conserva el batch y los parámetros de muestreo anteriores como
+punto de partida, no como valores optimizados para este modelo. Su contexto
+inicial es 32768; IBM indica entrenamiento hasta 131072 tokens. El perfil
+habilita Jinja para usar la plantilla de chat incluida en el GGUF, necesaria
+para integrar herramientas. El rendimiento, la memoria y las llamadas a
+herramientas deben comprobarse con el modelo descargado y el backend elegido.
+
+El perfil `trabajo-phi-4-mini` busca `phi-4-mini-q6_k.gguf`, también en
+subcarpetas de `MODELS_DIR`. Es un perfil de texto independiente de Gemma.
+Según los metadatos del GGUF es Phi-4 Mini **Reasoning**; Microsoft lo diseñó
+y evaluó para razonamiento matemático y declara inglés como idioma compatible.
+La calidad en español, las llamadas a herramientas, el consumo y la velocidad
+deben probarse. Los 32768 tokens y los batches son valores iniciales, no un
+benchmark ni una garantía de que todo quepa en VRAM. La temperatura y `top_p`
+siguen el [ejemplo de Microsoft](https://huggingface.co/microsoft/Phi-4-mini-reasoning).
+
 Ejemplo mínimo:
 
 ```yaml
-id: desarrollador
-nombre: Agente Desarrollador
-descripcion: Asistente de desarrollo.
+id: desarrollador-pro
+nombre: Agente Desarrollador Pro
+descripcion: Asistente de desarrollo con Falcon-H1R.
 
-modelo: qwen2.5-coder-7b-instruct-q4_k_m
+modelo: Falcon-H1R-7B-Q4_K_M
 
 # Opcional: perfil compartido "desarrollo" o "trabajo".
 perfil_prompt: desarrollo
@@ -670,7 +731,7 @@ xychart-beta
 
 El pico de VRAM se muestreó con el contador `GPU Adapter Memory / Dedicated Usage` de Windows durante cada ejecución; incluye el escritorio y otros procesos, no solo el modelo, y puede no captar picos breves. En esta muestra, aumentar el microbatch de 256 a 512 mejoró ligeramente el procesamiento del prompt; cambiar el batch tuvo poco efecto. La generación fue similar en todas las combinaciones. **Los datos no muestran una relación exponencial** ni permiten atribuir cada diferencia de VRAM exclusivamente a estos ajustes.
 
-La prueba usa el contexto que asigna `llama-bench` para cada prueba, no el `ctx_size` de 131072 configurado para `desarrollador-pro`: no predice su consumo real con ese contexto ni el rendimiento de Cline. Para repetir una combinación desde la raíz del proyecto, sustituye la ruta al GGUF:
+La prueba usa el contexto que asigna `llama-bench` para cada prueba, no el `ctx_size` de 32768 configurado actualmente para el Qwen3.5 4B (`desarrollador`): no predice su consumo real con ese contexto ni el rendimiento de Cline. Para repetir una combinación desde la raíz del proyecto, sustituye la ruta al GGUF:
 
 ```powershell
 .\llama-b12292-bin-win-vulkan-x64\llama-bench.exe -m "C:\ruta\al\modelo.gguf" -p 4096 -n 128 -r 3 -b 2048 -ub 512 -ngl 99 -ctk q8_0 -ctv q8_0
@@ -704,7 +765,7 @@ Para Gemma 4 E4B se probaron las seis combinaciones:
 | 2048 | 256 | 868,77 ± 2,26 | 56,16 ± 0,01 |
 | 2048 | 512 | 729,20 ± 0,50 | 56,18 ± 0,01 |
 
-En esta prueba, `1024/512` mejoró el prefill de Qwen 3.5 4B y 9B de forma modesta, pero no la generación; en Qwen 2.5 Coder 7B la diferencia fue mínima. En Gemma 4 E4B, `2048/256` tuvo el mayor prefill observado, mientras que usar `ubatch: 512` fue notablemente más lento. Por eso los perfiles quedaron con `1024/512` para Qwen 3.5, `512/256` para Qwen 2.5 Coder y `2048/256` para Gemma.
+En esta prueba, `1024/512` mejoró el prefill de Qwen 3.5 4B y 9B de forma modesta, pero no la generación; en Qwen 2.5 Coder 7B la diferencia fue mínima. En Gemma 4 E4B, `2048/256` tuvo el mayor prefill observado, mientras que usar `ubatch: 512` fue notablemente más lento. La tabla conserva los resultados históricos de Qwen 2.5 Coder; no mide Falcon-H1R ni Granite del perfil `documentador-rapido`.
 
 Esta prueba usa un prompt de 4096 tokens, no llena los contextos de 24576/32768 de los perfiles, no mide el uso de RAM/VRAM durante la ejecución y solicita 99 capas en GPU. No reproduce el ajuste `gpu_layers: "auto"`/`--fit-target 512` del servidor ni incluye el proyector multimodal de Gemma; el rendimiento y el consumo pueden diferir con contextos largos o al descargar capas a CPU. Para repetir el barrido de Gemma, sustituye la ruta al GGUF:
 

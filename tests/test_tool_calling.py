@@ -41,6 +41,29 @@ def evento_sse(datos):
 
 
 class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_multiples_respuestas_con_herramientas_se_rechazan_antes_de_cargar(self):
+        agente = {
+            "id": "demo", "modelo": "modelo", "parametros": {},
+            "motor": {"ctx_size": 8192, "parallel": 1},
+        }
+        request = Request({"type": "http", "app": main.app, "headers": []})
+        with (
+            patch("app.main._agente_o_error", return_value=agente),
+            patch("app.main._preparar_skills", return_value={}),
+            patch("app.main.WEB_SEARCH_ENABLED", True),
+            patch("app.main._preparar_motor", new=AsyncMock()) as preparar,
+        ):
+            for stream in (False, True):
+                with self.subTest(stream=stream):
+                    with self.assertRaises(HTTPException) as error:
+                        await main.completar_chat(request, {
+                            "model": "demo", "messages": [{"role": "user", "content": "Hola"}],
+                            "n": 2, "stream": stream,
+                        })
+                    self.assertEqual(error.exception.status_code, 400)
+                    self.assertIn("n > 1", error.exception.detail)
+            preparar.assert_not_awaited()
+
     async def test_api_busca_indice_con_motor_de_embeddings(self):
         requests_embeddings = []
 
@@ -490,6 +513,23 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(respuesta.body), contenido)
         buscar.assert_not_awaited()
 
+    async def test_sin_stream_no_ejecuta_llamada_interna_truncada(self):
+        resultado = respuesta_herramienta(
+            nombre="buscar_codigo", argumentos='{"consulta":"router"}'
+        )
+        resultado["choices"][0]["finish_reason"] = "length"
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=resultado))
+        ) as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock()) as buscar:
+                respuesta = await main._completar_sin_stream(
+                    cliente, {"messages": []}, busqueda_codigo=True
+                )
+        buscar.assert_not_awaited()
+        eleccion = json.loads(respuesta.body)["choices"][0]
+        self.assertEqual(eleccion["finish_reason"], "length")
+        self.assertNotIn("tool_calls", eleccion["message"])
+
     async def test_limita_rondas_y_busquedas(self):
         def responder(_):
             return httpx.Response(200, json=respuesta_herramienta())
@@ -738,6 +778,313 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(salida.count(b"data: [DONE]"), 1)
         buscar.assert_not_awaited()
 
+    async def test_streaming_llamada_cliente_truncada_antes_del_finish(self):
+        llamada = {
+            "index": 0, "id": "call-client", "type": "function",
+            "function": {"name": "read", "arguments": '{"path":'},
+        }
+        for final_en_mismo_evento in (False, True):
+            with self.subTest(final_en_mismo_evento=final_en_mismo_evento):
+                primer_evento = evento_sse({"choices": [{
+                    "index": 0, "delta": {"tool_calls": [llamada]},
+                    "finish_reason": "length" if final_en_mismo_evento else None,
+                }]})
+                final = b"" if final_en_mismo_evento else evento_sse({"choices": [{
+                    "index": 0, "delta": {}, "finish_reason": "length",
+                }]})
+                respuesta = httpx.Response(
+                    200, stream=httpx.ByteStream(primer_evento + final + b"data: [DONE]\n\n")
+                )
+                async with httpx.AsyncClient() as cliente:
+                    salida = b"".join([
+                        evento async for evento in main._completar_con_stream(
+                            cliente, {"messages": []}, respuesta
+                        )
+                    ])
+                eventos = [
+                    json.loads(linea[6:]) for linea in salida.splitlines()
+                    if linea.startswith(b"data: {")
+                ]
+                self.assertEqual(len(eventos), 2)
+                self.assertEqual(eventos[0]["choices"][0]["delta"]["tool_calls"], [llamada])
+                self.assertIsNone(eventos[0]["choices"][0]["finish_reason"])
+                self.assertEqual(eventos[1]["choices"][0]["finish_reason"], "length")
+                self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_no_ejecuta_llamada_interna_truncada(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'},
+            }]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{
+                "index": 0, "delta": {}, "finish_reason": "length",
+            }]})
+            + b"data: [DONE]\n\n"
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock()) as buscar:
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, {"messages": []}, respuesta, busqueda_codigo=True,
+                    )
+                ])
+        buscar.assert_not_awaited()
+        self.assertNotIn(b"buscar_codigo", salida)
+        self.assertIn(b'"finish_reason":"length"', salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_llamada_y_finish_en_un_evento_no_duplica_llamada(self):
+        llamada = {
+            "index": 0, "id": "call-client", "type": "function",
+            "function": {"name": "read", "arguments": '{"path":"README.md"}'},
+        }
+        stream = evento_sse({"choices": [{
+            "index": 0, "delta": {"content": "Leyendo", "tool_calls": [llamada]},
+            "finish_reason": "tool_calls",
+        }]}) + b"data: [DONE]\n\n"
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            salida = b"".join([
+                evento async for evento in main._completar_con_stream(
+                    cliente, {"messages": []}, respuesta
+                )
+            ])
+        eventos = [
+            json.loads(linea[6:])["choices"][0] for linea in salida.splitlines()
+            if linea.startswith(b"data: {")
+        ]
+        self.assertEqual(eventos[0]["delta"]["content"], "Leyendo")
+        self.assertEqual(eventos[1]["delta"]["tool_calls"], [llamada])
+        self.assertEqual(eventos[2]["finish_reason"], "tool_calls")
+        self.assertEqual(eventos[2]["delta"], {})
+
+    async def test_streaming_reordena_contenido_tardio_antes_del_finish(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            + evento_sse({"choices": [{
+                "index": 0, "delta": {"content": "Respuesta tardia"}, "finish_reason": None,
+            }]})
+            + b"data: [DONE]\n\n"
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            with self.assertLogs("uvicorn.error", level="WARNING"):
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, {"messages": []}, respuesta
+                    )
+                ])
+        eventos = [
+            json.loads(linea[6:])["choices"][0] for linea in salida.splitlines()
+            if linea.startswith(b"data: {")
+        ]
+        self.assertEqual(eventos[0]["delta"]["content"], "Respuesta tardia")
+        self.assertIsNone(eventos[0]["finish_reason"])
+        self.assertEqual(eventos[1]["finish_reason"], "stop")
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_interrumpido_no_ejecuta_herramienta_interna(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'},
+            }]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{
+                "index": 0, "delta": {}, "finish_reason": "tool_calls",
+            }]})
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock()) as buscar:
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, {"messages": []}, respuesta, busqueda_codigo=True
+                    )
+                ])
+        buscar.assert_not_awaited()
+        self.assertIn(b'"error"', salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_error_del_motor_no_ejecuta_llamadas_pendientes(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'},
+            }]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{
+                "index": 0, "delta": {}, "finish_reason": "tool_calls",
+            }]})
+            + evento_sse({"error": {"message": "Fallo del motor", "code": 500}})
+            + b"data: [DONE]\n\n"
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock()) as buscar:
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, {"messages": []}, respuesta, busqueda_codigo=True
+                    )
+                ])
+        buscar.assert_not_awaited()
+        self.assertIn(b"Fallo del motor", salida)
+        self.assertNotIn(b'"finish_reason":"tool_calls"', salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_rechaza_llamadas_invalidas_o_ausentes(self):
+        casos = (
+            {"choices": [{"index": 0, "delta": {"tool_calls": "invalido"}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {"tool_calls": "invalido"}, "finish_reason": "tool_calls"}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+        )
+        for dato in casos:
+            with self.subTest(dato=dato):
+                respuesta = httpx.Response(200, stream=httpx.ByteStream(
+                    evento_sse(dato) + b"data: [DONE]\n\n"
+                ))
+                async with httpx.AsyncClient() as cliente:
+                    salida = b"".join([
+                        evento async for evento in main._completar_con_stream(
+                            cliente, {"messages": []}, respuesta
+                        )
+                    ])
+                self.assertIn(b'"code":502', salida)
+                self.assertNotIn(b'"tool_calls":"invalido"', salida)
+                self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_no_procesa_contenido_despues_de_done(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"content": "Listo"}, "finish_reason": "stop"}]})
+            + b"data: [DONE]\n\n"
+            + evento_sse({"choices": [{"index": 0, "delta": {"content": "incorrecto"}, "finish_reason": None}]})
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            salida = b"".join([
+                evento async for evento in main._completar_con_stream(
+                    cliente, {"messages": []}, respuesta
+                )
+            ])
+        self.assertIn(b"Listo", salida)
+        self.assertNotIn(b"incorrecto", salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_rechaza_finalizacion_duplicada(self):
+        final = evento_sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(final + final + b"data: [DONE]\n\n"))
+        async with httpx.AsyncClient() as cliente:
+            salida = b"".join([
+                evento async for evento in main._completar_con_stream(
+                    cliente, {"messages": []}, respuesta
+                )
+            ])
+        self.assertIn(b'"code":502', salida)
+        self.assertNotIn(b'"finish_reason":"stop"', salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_avisa_si_omite_herramienta_interna_mezclada(self):
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [
+                {"index": 0, "id": "interna", "type": "function",
+                 "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'}},
+                {"index": 1, "id": "cliente", "type": "function",
+                 "function": {"name": "read", "arguments": "{}"}},
+            ]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+            + b"data: [DONE]\n\n"
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock()) as buscar:
+                with self.assertLogs("uvicorn.error", level="WARNING") as registro:
+                    salida = b"".join([
+                        evento async for evento in main._completar_con_stream(
+                            cliente, {"messages": []}, respuesta, busqueda_codigo=True
+                        )
+                    ])
+        buscar.assert_not_awaited()
+        self.assertIn("Se omitieron herramientas internas", "\n".join(registro.output))
+        self.assertNotIn(b"buscar_codigo", salida)
+        self.assertIn(b'"name":"read"', salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_streaming_interno_preserva_contenido_del_asistente(self):
+        stream = (
+            evento_sse({"choices": [{
+                "index": 0, "delta": {
+                    "content": "Voy a buscar.", "reasoning_content": "Debo localizarlo.",
+                }, "finish_reason": None,
+            }]})
+            + evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'},
+            }]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+            + b"data: [DONE]\n\n"
+        )
+        peticiones = []
+        def responder(request):
+            peticiones.append(json.loads(request.content))
+            return httpx.Response(200, stream=httpx.ByteStream(
+                evento_sse({"choices": [{"index": 0, "delta": {"content": "Listo"}, "finish_reason": "stop"}]})
+                + b"data: [DONE]\n\n"
+            ))
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock(return_value="resultado")):
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, {"messages": []}, respuesta, busqueda_codigo=True
+                    )
+                ])
+        self.assertIn(b"Listo", salida)
+        self.assertEqual(peticiones[0]["messages"][-2]["content"], "Voy a buscar.")
+        self.assertEqual(peticiones[0]["messages"][-2]["reasoning_content"], "Debo localizarlo.")
+
+    async def test_streaming_uso_corresponde_a_la_inferencia_final(self):
+        uso_interno = {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}
+        uso_final = {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220}
+        stream = (
+            evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [{
+                "index": 0, "id": "call-1", "type": "function",
+                "function": {"name": "buscar_codigo", "arguments": '{"consulta":"router"}'},
+            }]}, "finish_reason": None}]})
+            + evento_sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})
+            + evento_sse({"choices": [], "usage": uso_interno})
+            + b"data: [DONE]\n\n"
+        )
+        for final_con_uso in (True, False):
+            with self.subTest(final_con_uso=final_con_uso):
+                peticiones = []
+                def responder(request):
+                    peticiones.append(json.loads(request.content))
+                    final = evento_sse({"choices": [{
+                        "index": 0, "delta": {"content": "Listo"}, "finish_reason": "stop",
+                    }]})
+                    if final_con_uso:
+                        final += evento_sse({"choices": [], "usage": uso_final})
+                    return httpx.Response(200, stream=httpx.ByteStream(final + b"data: [DONE]\n\n"))
+                respuesta = httpx.Response(200, stream=httpx.ByteStream(stream))
+                async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
+                    with patch("app.main._buscar_codigo_interno", new=AsyncMock(return_value="resultado")):
+                        with self.assertLogs("uvicorn.error", level="INFO") as logs:
+                            salida = b"".join([evento async for evento in main._completar_con_stream(
+                                cliente, {"messages": [], "stream_options": {"include_usage": True}},
+                                respuesta, busqueda_codigo=True
+                            )])
+                eventos = [json.loads(linea[6:]) for linea in salida.splitlines()
+                           if linea.startswith(b"data: {")]
+                self.assertEqual(peticiones[0]["stream_options"], {"include_usage": True})
+                usos = [evento["usage"] for evento in eventos if "usage" in evento]
+                self.assertEqual(usos, [uso_final] if final_con_uso else [])
+                if final_con_uso:
+                    self.assertEqual(eventos[-2]["choices"][0]["finish_reason"], "stop")
+                    self.assertEqual(eventos[-1]["choices"], [])
+                else:
+                    self.assertIn("no proporciono metricas suficientes", "\n".join(logs.output))
+                self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
     async def test_streaming_devuelve_error_sse_si_falla_searxng(self):
         stream_tool = b"".join(
             [
@@ -801,7 +1148,9 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_streaming_agrega_busqueda_y_libera_coordinador_al_final(self):
         peticiones = []
-        fragmento = b"data: respuesta\n\n"
+        fragmento = evento_sse({
+            "choices": [{"index": 0, "delta": {"content": "respuesta"}, "finish_reason": None}]
+        }) + b"data: [DONE]\n\n"
 
         def responder(request):
             peticiones.append(json.loads(request.content))

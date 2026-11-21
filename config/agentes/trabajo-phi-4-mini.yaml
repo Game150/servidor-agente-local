@@ -1,0 +1,30 @@
+# Rol: trabajo de texto, especializado en razonamiento matemático.
+id: trabajo-phi-4-mini
+nombre: Agente de Trabajo Phi-4 Mini Reasoning
+descripcion: Asistente de texto para razonamiento matemático y tareas de trabajo.
+
+# Nombre exacto del GGUF, sin extensión; puede estar en una subcarpeta de MODELS_DIR.
+modelo: phi-4-mini-q6_k
+
+perfil_prompt: trabajo
+
+parametros:
+  # Valores del ejemplo oficial de Microsoft; el cliente puede ajustarlos.
+  temperature: 0.8
+  top_p: 0.95
+  max_tokens: 8192
+  forzar: false
+
+motor:
+  # Valores iniciales sin benchmark en la RX 6600 XT.
+  ctx_size: 32768
+  batch_size: 512
+  ubatch_size: 256
+  gpu_layers: "auto"
+  threads: 4
+  extra_args: ["--jinja", "--threads-batch", "6", "--load-mode", "mmap", "--fit", "on", "--fit-target", "512"]
+  parallel: 1
+  cache_type_k: q8_0
+  cache_type_v: q8_0
+  flash_attn: "on"
+  ngram_mod: false

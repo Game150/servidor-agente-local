@@ -12,10 +12,62 @@ from app.servicios.motor_inferencia import (
     huella_de,
     verificar_soporte_ngram_mod,
 )
-from app.servicios.registro_agentes import _validar_motor
+from app.servicios.registro_agentes import _validar_motor, obtener_agente
+from app.servicios.registro_modelos import buscar_modelo
 
 
 class LogDeCargaTests(unittest.TestCase):
+    def test_perfiles_desarrollador_resuelven_su_modelo(self):
+        perfiles = {
+            "desarrollador": "qwen3.5-4b-Q4_K_M.gguf",
+            "desarrollador-pro": "Falcon-H1R-7B-Q4_K_M.gguf",
+            "desarrollador-max": "Qwen3.5-9B-Q4_K_M.gguf",
+            "documentador-rapido": "granite-4.0-h-tiny-Q4_K_M.gguf",
+        }
+        with tempfile.TemporaryDirectory() as temporal:
+            for nombre in perfiles.values():
+                (Path(temporal) / nombre).touch()
+            with (
+                patch("app.servicios.registro_modelos.MODELS_DIR", Path(temporal)),
+                patch("app.servicios.registro_modelos._cache", None),
+                patch("app.servicios.registro_modelos._cache_instante", 0.0),
+            ):
+                for identificador, nombre in perfiles.items():
+                    with self.subTest(agente=identificador):
+                        agente = obtener_agente(identificador)
+                        self.assertIsNotNone(agente)
+                        encontrado = buscar_modelo(agente["modelo"])
+                        self.assertIsNotNone(encontrado)
+                        self.assertEqual(Path(encontrado["ruta"]).name, nombre)
+                        argumentos = construir_argumentos(
+                            Path("llama-server"), Path(encontrado["ruta"]), agente["motor"]
+                        )
+                        if identificador in ("desarrollador-pro", "documentador-rapido"):
+                            self.assertIn("--jinja", argumentos)
+
+    def test_perfil_phi_resuelve_su_gguf_en_subcarpeta(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            directorio = Path(temporal) / "Otros"
+            directorio.mkdir()
+            modelo = directorio / "phi-4-mini-q6_k.gguf"
+            modelo.touch()
+            with (
+                patch("app.servicios.registro_modelos.MODELS_DIR", Path(temporal)),
+                patch("app.servicios.registro_modelos._cache", None),
+                patch("app.servicios.registro_modelos._cache_instante", 0.0),
+            ):
+                agente = obtener_agente("trabajo-phi-4-mini")
+                self.assertIsNotNone(agente)
+                self.assertEqual(agente["perfil_prompt"], "trabajo")
+                encontrado = buscar_modelo(agente["modelo"])
+                self.assertIsNotNone(encontrado)
+                self.assertEqual(Path(encontrado["ruta"]), modelo)
+                argumentos = construir_argumentos(
+                    Path("llama-server"), modelo, agente["motor"]
+                )
+                self.assertIn("--jinja", argumentos)
+                self.assertNotIn("--mmproj", argumentos)
+
     def test_llama_backend_selecciona_vulkan_o_rocm_por_nombre_de_carpeta(self):
         with tempfile.TemporaryDirectory() as temporal:
             raiz = Path(temporal)

@@ -1,6 +1,6 @@
-# Perfil de mayor calidad; el contexto inicial se limita para la RX 6600 XT de 8 GiB.
-id: desarrollador-qwen3.5-9b
-nombre: Agente Desarrollador Qwen3.5 9B
+# Escala: max (9B); el contexto inicial se limita para la RX 6600 XT de 8 GiB.
+id: desarrollador-max
+nombre: Agente Desarrollador Max (Qwen3.5 9B)
 descripcion: Asistente de desarrollo con Qwen3.5 9B y contexto moderado para equipos con 8 GiB de VRAM.
 
 modelo: Qwen3.5-9B-Q4_K_M

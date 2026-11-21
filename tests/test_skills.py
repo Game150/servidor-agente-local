@@ -291,9 +291,11 @@ class SkillsTests(unittest.IsolatedAsyncioTestCase):
 
         payload = {"messages": [{"role": "system", "content": ""}]}
         async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
-            respuesta = await main._completar_sin_stream(cliente, payload, catalogo)
+            with self.assertLogs("uvicorn.error", level="WARNING") as registro:
+                respuesta = await main._completar_sin_stream(cliente, payload, catalogo)
         reenviadas = json.loads(respuesta.body)["choices"][0]["message"]["tool_calls"]
         self.assertEqual([l["function"]["name"] for l in reenviadas], ["read_files"])
+        self.assertIn("Se omitieron herramientas internas", "\n".join(registro.output))
 
     def test_quita_llamadas_internas_de_eventos_stream(self):
         evento = main._codificar_evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [

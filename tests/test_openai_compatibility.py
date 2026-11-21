@@ -45,6 +45,38 @@ class OpenAICompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(respuesta.json()["data"][0]["context_length"], 4096)
         self.assertEqual(respuesta.json()["data"][0]["max_tokens"], 256)
 
+    async def test_models_publica_la_nueva_escala_de_desarrolladores(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://testserver",
+        ) as cliente:
+            with patch("app.main.EMBEDDINGS_MODEL", ""):
+                respuesta = await cliente.get("/v1/models")
+        self.assertEqual(respuesta.status_code, 200)
+        modelos = {modelo["id"]: modelo for modelo in respuesta.json()["data"]}
+        for identificador, contexto, salida in (
+            ("desarrollador", 32768, 16384),
+            ("desarrollador-pro", 32768, 8192),
+            ("desarrollador-max", 24576, 8192),
+            ("documentador-rapido", 32768, 4096),
+        ):
+            with self.subTest(agente=identificador):
+                self.assertEqual(modelos[identificador]["context_length"], contexto)
+                self.assertEqual(modelos[identificador]["max_tokens"], salida)
+        self.assertNotIn("desarrollador-qwen3.5-9b", modelos)
+
+    async def test_models_publica_el_perfil_phi(self):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://testserver",
+        ) as cliente:
+            with patch("app.main.EMBEDDINGS_MODEL", ""):
+                respuesta = await cliente.get("/v1/models")
+
+        self.assertEqual(respuesta.status_code, 200)
+        modelos = {modelo["id"]: modelo for modelo in respuesta.json()["data"]}
+        self.assertEqual(modelos["trabajo-phi-4-mini"]["context_length"], 32768)
+        self.assertEqual(modelos["trabajo-phi-4-mini"]["max_tokens"], 8192)
+        self.assertIn("trabajo-gemma-4-e4b", modelos)
+
     async def test_health_is_available_without_api_key(self):
         main.app.dependency_overrides.pop(main.verificar_clave, None)
 
@@ -362,6 +394,57 @@ class OpenAICompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 del main.app.state.http
             else:
                 main.app.state.http = cliente_anterior
+
+    async def test_streaming_reenvia_opcion_y_uso_al_cliente(self):
+        peticiones = []
+        uso = {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}
+        fragmentos = [
+            {"id": "test", "object": "chat.completion.chunk", "choices": [{
+                "index": 0, "delta": {"content": "Hola"}, "finish_reason": "stop",
+            }]},
+            {"id": "test", "object": "chat.completion.chunk", "choices": [], "usage": uso},
+        ]
+        stream = b"".join(
+            b"data: " + json.dumps(evento).encode() + b"\n\n" for evento in fragmentos
+        ) + b"data: [DONE]\n\n"
+
+        def responder_motor(peticion):
+            peticiones.append(json.loads(peticion.content))
+            return httpx.Response(200, stream=httpx.ByteStream(stream))
+
+        anterior = getattr(main.app.state, "http", None)
+        main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(responder_motor))
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url="http://testserver",
+            ) as cliente:
+                with (
+                    patch("app.main._agente_o_error", return_value={
+                        "system_prompt": "Sistema", "parametros": {},
+                        "motor": {"ctx_size": 8192, "parallel": 1},
+                    }),
+                    patch("app.main._preparar_motor", new=AsyncMock()),
+                    patch.object(main.coordinador, "liberar", new=AsyncMock()),
+                ):
+                    respuesta = await cliente.post("/v1/chat/completions", json={
+                        "model": "desarrollador",
+                        "messages": [{"role": "user", "content": "Hola"}],
+                        "stream": True,
+                        "stream_options": {"include_usage": True},
+                    })
+            self.assertEqual(respuesta.status_code, 200)
+            self.assertEqual(peticiones[0]["stream_options"], {"include_usage": True})
+            lineas = [linea[6:] for linea in respuesta.content.splitlines()
+                      if linea.startswith(b"data: ")]
+            self.assertEqual(json.loads(lineas[-3])["choices"][0]["finish_reason"], "stop")
+            self.assertEqual(json.loads(lineas[-2])["usage"], uso)
+            self.assertEqual(lineas[-1], b"[DONE]")
+        finally:
+            await main.app.state.http.aclose()
+            if anterior is None:
+                del main.app.state.http
+            else:
+                main.app.state.http = anterior
 
 
 if __name__ == "__main__":

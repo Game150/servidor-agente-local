@@ -73,18 +73,30 @@ def _aviso_contexto(tokens: int, contexto: int | None) -> str:
     )
 
 
+def _uso_desde_tiempos(datos: dict) -> dict | None:
+    tiempos = datos.get("timings")
+    if not isinstance(tiempos, dict):
+        return None
+    valores = [tiempos.get(clave) for clave in ("cache_n", "prompt_n", "predicted_n")]
+    if not all(type(valor) is int and valor >= 0 for valor in valores):
+        return None
+    cache, prompt, salida = valores
+    entrada = cache + prompt
+    return {
+        "prompt_tokens": entrada,
+        "completion_tokens": salida,
+        "total_tokens": entrada + salida,
+    }
+
+
 def _tokens_uso(datos: dict) -> int | None:
     uso = datos.get("usage")
     if isinstance(uso, dict):
         total = uso.get("total_tokens")
         if type(total) is int and total >= 0:
             return total
-    tiempos = datos.get("timings")
-    if isinstance(tiempos, dict):
-        valores = [tiempos.get(clave) for clave in ("cache_n", "prompt_n", "predicted_n")]
-        if all(type(valor) is int and valor >= 0 for valor in valores):
-            return sum(valores)
-    return None
+    uso = _uso_desde_tiempos(datos)
+    return uso["total_tokens"] if uso is not None else None
 
 
 def _registrar_consumo(datos: dict, contexto: int | None, motivo: object) -> None:
@@ -1066,6 +1078,12 @@ async def _completar_sin_stream(
                 media_type="application/json; charset=utf-8",
             )
 
+        if datos.get("usage") is None and payload.get("n", 1) == 1:
+            uso = _uso_desde_tiempos(datos)
+            if uso is not None:
+                datos["usage"] = uso
+                cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
+
         tool_calls = mensaje.get("tool_calls")
         if not tool_calls:
             _registrar_consumo(datos, contexto, elecciones[0].get("finish_reason"))
@@ -1091,6 +1109,22 @@ async def _completar_sin_stream(
         if not isinstance(tool_calls, list):
             raise HTTPException(status_code=502, detail="El modelo devolvio tool_calls invalidos.")
 
+        if elecciones[0].get("finish_reason") in ("length", "content_filter"):
+            propias = [
+                llamada for llamada in tool_calls
+                if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, skills, busqueda_codigo))
+            ]
+            if propias:
+                mensaje["tool_calls"] = propias
+            else:
+                mensaje.pop("tool_calls", None)
+            _registrar_consumo(datos, contexto, elecciones[0].get("finish_reason"))
+            return Response(
+                content=json.dumps(datos, ensure_ascii=False).encode("utf-8"),
+                status_code=codigo,
+                media_type="application/json; charset=utf-8",
+            )
+
         if any(
             not isinstance(llamada, dict)
             or llamada.get("type") != "function"
@@ -1104,6 +1138,9 @@ async def _completar_sin_stream(
                 if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, skills, busqueda_codigo))
             ]
             if propias and len(propias) != len(tool_calls):
+                logger.warning(
+                    "Se omitieron herramientas internas mezcladas con herramientas del cliente."
+                )
                 mensaje["tool_calls"] = propias
                 cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
             return Response(
@@ -1170,6 +1207,12 @@ def _acumular_llamadas_stream(datos: dict, estado: dict) -> bytes | None:
             llamadas = delta_limpio.pop("tool_calls", None)
             finish_reason = limpia.get("finish_reason")
 
+            if llamadas is not None and not isinstance(llamadas, list):
+                estado["llamada_invalida"] = True
+                evento_modificado = True
+                if finish_reason is not None:
+                    limpia["finish_reason"] = None
+
             if isinstance(llamadas, list) and llamadas:
                 estado["vio_tool_calls"] = True
                 evento_modificado = True
@@ -1223,7 +1266,7 @@ def _acumular_llamadas_stream(datos: dict, estado: dict) -> bytes | None:
                         elif argumentos is not None:
                             estado["llamada_invalida"] = True
 
-                if finish_reason == "tool_calls":
+                if finish_reason is not None:
                     limpia["finish_reason"] = None
 
             if delta_limpio:
@@ -1302,24 +1345,42 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
             yield evento
 
         lineas = []
+        if estado.get("done") or estado.get("error_motor"):
+            break
 
-    if lineas:
+    if lineas and not estado.get("done") and not estado.get("error_motor"):
         async for evento in _procesar_evento_stream(lineas, estado):
             yield evento
+
+    if estado.get("error_motor"):
+        yield _codificar_evento_sse("[DONE]")
+        return
+
+    if not estado.get("done"):
+        estado["stream_interrumpido"] = True
+        return
 
     llamadas = [
         estado["llamadas"][indice]
         for indice in sorted(estado["llamadas"])
     ]
 
-    if estado["llamada_invalida"]:
+    if estado["llamada_invalida"] or estado.get("finalizacion_invalida"):
         return
 
-    if llamadas and all(
+    if estado.get("motivo") == "tool_calls" and not llamadas:
+        estado["llamada_invalida"] = True
+        return
+
+    if estado.get("motivo") == "tool_calls" and llamadas and all(
         _es_herramienta_interna(llamada, estado.get("skills", {}), estado.get("codigo", False))
         for llamada in llamadas
     ):
         estado["llamadas_internas"] = llamadas
+        return
+
+    if llamadas and estado.get("motivo") not in ("tool_calls", "length", "content_filter"):
+        estado["llamada_invalida"] = True
         return
 
     skills_activas = estado.get("skills", {})
@@ -1327,11 +1388,28 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
         indice for indice in estado["llamadas"]
         if _es_herramienta_interna(estado["llamadas"][indice], skills_activas, estado.get("codigo", False))
     }
+    if internas and len(internas) < len(llamadas) and estado.get("motivo") == "tool_calls":
+        logger.warning("Se omitieron herramientas internas mezcladas con herramientas del cliente.")
     for evento in estado["eventos_retenidos"]:
         if internas:
             evento = _quitar_llamadas_stream(evento, internas)
         if evento:
             yield evento
+    for evento in estado["eventos_finales"]:
+        yield evento
+    evento_uso = estado.get("evento_uso")
+    if evento_uso is None:
+        metricas = estado.get("metricas", {})
+        uso = metricas.get("usage")
+        if uso is None and estado["incluir_uso"] and estado["una_eleccion"]:
+            uso = _uso_desde_tiempos(metricas)
+        if isinstance(uso, dict):
+            evento_uso = {**estado.get("metadatos_sse", {}), "choices": [], "usage": uso}
+    if evento_uso is not None:
+        yield _codificar_evento_sse(evento_uso)
+    elif estado["incluir_uso"]:
+        logger.warning("llama.cpp no proporciono metricas suficientes para informar usage en streaming.")
+    yield _codificar_evento_sse("[DONE]")
 
 
 def _quitar_llamadas_stream(evento: bytes, indices: set[int]) -> bytes:
@@ -1372,7 +1450,7 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
     contenido = "\n".join(lineas_datos)
 
     if contenido == "[DONE]":
-        estado["eventos_retenidos"].append(_codificar_evento_sse("[DONE]"))
+        estado["done"] = True
         return
 
     try:
@@ -1385,18 +1463,50 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
         yield ("\n".join(lineas) + "\n\n").encode("utf-8")
         return
 
+    if "error" in datos:
+        estado["error_motor"] = True
+        yield _codificar_evento_sse(datos)
+        return
+
     for clave in ("usage", "timings"):
         if isinstance(datos.get(clave), dict):
             estado.setdefault("metricas", {})[clave] = datos[clave]
     elecciones = datos.get("choices")
+    estado["metadatos_sse"] = {
+        **estado.get("metadatos_sse", {}),
+        **{clave: datos[clave] for clave in (
+            "id", "object", "created", "model", "system_fingerprint"
+        ) if clave in datos},
+    }
+    if isinstance(datos.get("usage"), dict) and elecciones == []:
+        estado["evento_uso"] = datos
+        return
+    uso_retenido = isinstance(datos.get("usage"), dict)
+    if uso_retenido:
+        datos = {clave: valor for clave, valor in datos.items() if clave != "usage"}
     if isinstance(elecciones, list):
         for eleccion in elecciones:
             if isinstance(eleccion, dict) and eleccion.get("finish_reason") is not None:
+                indice = eleccion.get("index", 0)
+                if type(indice) is not int or indice < 0 or indice in estado["indices_finalizados"]:
+                    estado["finalizacion_invalida"] = True
+                else:
+                    estado["indices_finalizados"].add(indice)
                 estado["motivo"] = eleccion["finish_reason"]
     if isinstance(elecciones, list) and len(elecciones) == 1:
         eleccion = elecciones[0]
         if isinstance(eleccion, dict):
             delta = eleccion.get("delta")
+            if isinstance(delta, dict):
+                for campo in ("content", "reasoning_content"):
+                    if isinstance(delta.get(campo), str) and delta[campo]:
+                        estado["texto_asistente"].setdefault(campo, []).append(delta[campo])
+                if estado.get("vio_terminal") and any(
+                    valor for clave, valor in delta.items()
+                    if clave not in ("role",) and valor
+                ) and not estado.get("aviso_terminal"):
+                    logger.warning("llama.cpp envio contenido despues del motivo de finalizacion.")
+                    estado["aviso_terminal"] = True
             if isinstance(delta, dict) and isinstance(delta.get("content"), str) and delta["content"]:
                 estado["contenido_emitido"] = True
             tokens = _tokens_uso(datos)
@@ -1412,20 +1522,19 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
                 if aviso:
                     if isinstance(delta, dict) and isinstance(delta.get("content"), str) and delta["content"]:
                         datos["choices"][0]["delta"]["content"] += aviso
-                        yield _codificar_evento_sse(datos)
-                        return
-                    evento = {clave: datos[clave] for clave in (
-                        "id", "object", "created", "model", "system_fingerprint"
-                    ) if clave in datos}
-                    evento["choices"] = [{
-                        "index": eleccion.get("index", 0),
-                        "delta": {"content": aviso},
-                        "finish_reason": None,
-                    }]
-                    yield _codificar_evento_sse(evento)
-    termina_con_llamada = isinstance(elecciones, list) and any(
+                    else:
+                        evento = {clave: datos[clave] for clave in (
+                            "id", "object", "created", "model", "system_fingerprint"
+                        ) if clave in datos}
+                        evento["choices"] = [{
+                            "index": eleccion.get("index", 0),
+                            "delta": {"content": aviso},
+                            "finish_reason": None,
+                        }]
+                        yield _codificar_evento_sse(evento)
+    termina = isinstance(elecciones, list) and any(
         isinstance(eleccion, dict)
-        and eleccion.get("finish_reason") == "tool_calls"
+        and eleccion.get("finish_reason") is not None
         for eleccion in elecciones
     )
 
@@ -1438,14 +1547,37 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
 
         if evento_sin_llamadas:
             yield evento_sin_llamadas
-        if not termina_con_llamada:
+        if not termina:
             return
 
-    if termina_con_llamada:
-        estado["eventos_retenidos"].append(_codificar_evento_sse(datos))
+    if termina:
+        estado["vio_terminal"] = True
+        if evento_sin_llamadas is None:
+            previo = dict(datos)
+            previo["choices"] = [
+                {**eleccion, "finish_reason": None}
+                if isinstance(eleccion, dict) and eleccion.get("finish_reason") is not None
+                else eleccion
+                for eleccion in elecciones
+            ]
+            if any(
+                isinstance(eleccion, dict) and eleccion.get("delta")
+                for eleccion in previo["choices"]
+            ):
+                yield _codificar_evento_sse(previo)
+        final = dict(datos)
+        final["choices"] = [
+            {**eleccion, "delta": {}}
+            for eleccion in elecciones
+            if isinstance(eleccion, dict) and eleccion.get("finish_reason") is not None
+        ]
+        estado["eventos_finales"].append(_codificar_evento_sse(final))
         return
 
-    yield ("\n".join(lineas) + "\n\n").encode("utf-8")
+    if uso_retenido:
+        yield _codificar_evento_sse(datos)
+    else:
+        yield ("\n".join(lineas) + "\n\n").encode("utf-8")
 
 
 def _error_sse(codigo: int, mensaje: str) -> bytes:
@@ -1470,18 +1602,25 @@ async def _completar_con_stream(
 ):
     skills = skills or {}
     total_llamadas = 0
+    opciones_stream = payload.get("stream_options")
+    incluir_uso = isinstance(opciones_stream, dict) and opciones_stream.get("include_usage") is True
 
     for iteracion in range(MAX_ITERACIONES_HERRAMIENTAS + 1):
         estado = {
             "llamadas": {},
             "eventos_retenidos": [],
+            "eventos_finales": [],
+            "indices_finalizados": set(),
             "vio_tool_calls": False,
             "llamada_invalida": False,
+            "texto_asistente": {},
             "skills": skills,
             "codigo": busqueda_codigo,
             "contexto": contexto,
             "admite_aviso": _admite_aviso(payload),
             "contenido_emitido": False,
+            "incluir_uso": incluir_uso,
+            "una_eleccion": payload.get("n", 1) == 1,
         }
 
         try:
@@ -1495,6 +1634,17 @@ async def _completar_con_stream(
             return
         finally:
             await respuesta.aclose()
+
+        if estado.get("error_motor"):
+            return
+
+        if estado.get("stream_interrumpido"):
+            yield _error_sse(502, "El stream del motor termino sin el evento [DONE].")
+            return
+
+        if estado.get("finalizacion_invalida"):
+            yield _error_sse(502, "El motor envio varios motivos de finalizacion para una respuesta.")
+            return
 
         if estado["llamada_invalida"]:
             yield _error_sse(502, "El modelo devolvio una llamada de herramienta invalida.")
@@ -1528,12 +1678,12 @@ async def _completar_con_stream(
             yield _error_sse(error.status_code, str(error.detail))
             return
 
-        payload["messages"].append(
-            {
-                "role": "assistant",
-                "tool_calls": llamadas,
-            }
-        )
+        mensaje_asistente = {"role": "assistant", "tool_calls": llamadas}
+        mensaje_asistente.update({
+            campo: "".join(fragmentos)
+            for campo, fragmentos in estado["texto_asistente"].items()
+        })
+        payload["messages"].append(mensaje_asistente)
         payload["messages"].extend(mensajes_herramienta)
         total_llamadas += len(llamadas)
 
@@ -1612,6 +1762,11 @@ async def completar_chat(request: Request, solicitud: dict):
     skills = _preparar_skills(payload, agente.get("id"))
     codigo = _usar_busqueda_codigo(payload)
     _agregar_herramienta_busqueda(payload, skills, codigo)
+    if type(payload.get("n")) is int and payload["n"] > 1 and payload.get("tools"):
+        raise HTTPException(
+            status_code=400,
+            detail="No se admiten multiples respuestas (n > 1) cuando hay herramientas habilitadas.",
+        )
     _inyectar_herramientas(payload, skills, codigo)
     contexto = _contexto_por_slot(agente)
 

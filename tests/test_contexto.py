@@ -140,3 +140,116 @@ class ContextoTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cache_tokens=200 prompt_nuevos=500", logs.output[0])
         self.assertNotIn("privado", logs.output[0])
         self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_stream_entrega_usage_del_motor_despues_del_finish(self):
+        uso = {"prompt_tokens": 700, "completion_tokens": 100, "total_tokens": 800,
+               "prompt_tokens_details": {"cached_tokens": 200}}
+        datos = (
+            sse({"id": "test", "object": "chat.completion.chunk", "choices": [
+                {"index": 0, "delta": {"content": "Respuesta"}, "finish_reason": None}]})
+            + sse({"id": "test", "object": "chat.completion.chunk", "choices": [
+                {"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            + sse({"id": "test", "object": "chat.completion.chunk", "choices": [], "usage": uso})
+            + b"data: [DONE]\n\n"
+        )
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(datos))
+        async with httpx.AsyncClient() as cliente:
+            salida = b"".join([fragmento async for fragmento in main._completar_con_stream(
+                cliente, {"messages": [], "stream_options": {"include_usage": True}}, respuesta
+            )])
+        lineas = [linea[6:] for linea in salida.splitlines() if linea.startswith(b"data: ")]
+        eventos = [json.loads(linea) for linea in lineas[:-1]]
+        self.assertEqual(lineas[-1], b"[DONE]")
+        self.assertEqual(eventos[-2]["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(eventos[-1]["choices"], [])
+        self.assertEqual(eventos[-1]["usage"], uso)
+
+    async def test_stream_construye_usage_solo_si_se_solicita_y_hay_tiempos_validos(self):
+        for incluir in (True, False, None):
+            with self.subTest(incluir=incluir):
+                datos = (
+                    sse({"id": "test", "object": "chat.completion.chunk", "choices": [
+                        {"index": 0, "delta": {"content": "Hola"}, "finish_reason": "stop"}],
+                        "timings": {"cache_n": 200, "prompt_n": 500, "predicted_n": 100}})
+                    + b"data: [DONE]\n\n"
+                )
+                payload = {"messages": []}
+                if incluir is not None:
+                    payload["stream_options"] = {"include_usage": incluir}
+                respuesta = httpx.Response(200, stream=httpx.ByteStream(datos))
+                async with httpx.AsyncClient() as cliente:
+                    salida = b"".join([fragmento async for fragmento in main._completar_con_stream(
+                        cliente, payload, respuesta
+                    )])
+                lineas = [linea[6:] for linea in salida.splitlines() if linea.startswith(b"data: ")]
+                eventos = [json.loads(linea) for linea in lineas[:-1]]
+                self.assertEqual(lineas[-1], b"[DONE]")
+                if incluir:
+                    self.assertEqual(eventos[-2]["choices"][0]["finish_reason"], "stop")
+                    self.assertEqual(eventos[-1], {
+                        "id": "test", "object": "chat.completion.chunk", "choices": [],
+                        "usage": {"prompt_tokens": 700, "completion_tokens": 100, "total_tokens": 800},
+                    })
+                else:
+                    self.assertFalse(any("usage" in evento for evento in eventos))
+
+    async def test_multiples_elecciones_no_estiman_usage_desde_tiempos_por_eleccion(self):
+        tiempos = {"cache_n": 1, "prompt_n": 10, "predicted_n": 2}
+        elecciones = [
+            {"index": indice, "delta": {}, "finish_reason": "stop"} for indice in (0, 1)
+        ]
+        datos_stream = sse({"choices": elecciones, "timings": tiempos}) + b"data: [DONE]\n\n"
+        respuesta = httpx.Response(200, stream=httpx.ByteStream(datos_stream))
+        async with httpx.AsyncClient() as cliente:
+            with self.assertLogs("uvicorn.error", level="WARNING"):
+                salida = b"".join([fragmento async for fragmento in main._completar_con_stream(
+                    cliente, {"messages": [], "n": 2, "stream_options": {"include_usage": True}}, respuesta
+                )])
+        self.assertNotIn(b'"usage"', salida)
+
+        datos = {"choices": [{"message": {"content": "Hola"}, "finish_reason": "stop"}],
+                 "timings": tiempos}
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=datos))
+        ) as cliente:
+            resultado = await main._completar_sin_stream(cliente, {"messages": [], "n": 2})
+        self.assertNotIn("usage", json.loads(resultado.body))
+
+    async def test_stream_mueve_usage_incluido_en_finish_y_avisa_si_falta(self):
+        uso = {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+        for metricas in ({"usage": uso}, {"timings": {"cache_n": True, "prompt_n": 5, "predicted_n": 1}}, {}):
+            with self.subTest(metricas=metricas):
+                datos = sse({"choices": [{"index": 0, "delta": {"content": "Hola"},
+                                          "finish_reason": "stop"}], **metricas}) + b"data: [DONE]\n\n"
+                respuesta = httpx.Response(200, stream=httpx.ByteStream(datos))
+                async with httpx.AsyncClient() as cliente:
+                    with self.assertLogs("uvicorn.error", level="INFO") as logs:
+                        salida = b"".join([fragmento async for fragmento in main._completar_con_stream(
+                            cliente, {"messages": [], "stream_options": {"include_usage": True}}, respuesta
+                        )])
+                eventos = [json.loads(linea[6:]) for linea in salida.splitlines()
+                           if linea.startswith(b"data: {")]
+                if "usage" in metricas:
+                    self.assertTrue(all("usage" not in evento for evento in eventos[:-1]))
+                    self.assertEqual(eventos[-2]["choices"][0]["finish_reason"], "stop")
+                    self.assertEqual(eventos[-1]["usage"], uso)
+                else:
+                    self.assertFalse(any("usage" in evento for evento in eventos))
+                    self.assertIn("no proporciono metricas suficientes", "\n".join(logs.output))
+
+    async def test_sin_stream_preserva_usage_o_lo_obtiene_de_tiempos_validos(self):
+        existente = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5,
+                     "prompt_tokens_details": {"cached_tokens": 1}}
+        tiempos = {"cache_n": 200, "prompt_n": 500, "predicted_n": 100}
+        for metricas, esperado in (
+            ({"usage": existente, "timings": tiempos}, existente),
+            ({"timings": tiempos}, {"prompt_tokens": 700, "completion_tokens": 100, "total_tokens": 800}),
+            ({"timings": {"cache_n": -1, "prompt_n": 500, "predicted_n": 100}}, None),
+        ):
+            with self.subTest(metricas=metricas):
+                datos = {"choices": [{"finish_reason": "stop", "message": {"content": "Hola"}}], **metricas}
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(lambda _: httpx.Response(200, json=datos))
+                ) as cliente:
+                    resultado = await main._completar_sin_stream(cliente, {"messages": []})
+                self.assertEqual(json.loads(resultado.body).get("usage"), esperado)
