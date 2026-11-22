@@ -17,6 +17,29 @@ from app.servicios.registro_modelos import buscar_modelo
 
 
 class LogDeCargaTests(unittest.TestCase):
+    def test_motor_embeddings_configura_cpu_y_hilos_de_batch(self):
+        argumentos = construir_argumentos(
+            Path("llama-server"),
+            Path("embeddings.gguf"),
+            {
+                "gpu_layers": 0,
+                "ctx_size": 2048,
+                "parallel": 1,
+                "cache_type_k": "q8_0",
+                "cache_type_v": "f16",
+                "batch_size": 2048,
+                "ubatch_size": 2048,
+                "threads": 6,
+                "threads_batch": 6,
+            },
+            embedding=True,
+        )
+
+        self.assertIn("--embedding", argumentos)
+        self.assertEqual(argumentos[argumentos.index("-ngl") + 1], "0")
+        self.assertEqual(argumentos[argumentos.index("-t") + 1], "6")
+        self.assertEqual(argumentos[argumentos.index("-tb") + 1], "6")
+
     def test_perfiles_desarrollador_resuelven_su_modelo(self):
         perfiles = {
             "desarrollador": "qwen3.5-4b-Q4_K_M.gguf",
@@ -265,6 +288,20 @@ class LogDeCargaTests(unittest.TestCase):
             argumentos[indice + 1],
             str(BASE_DIR / "proyectores/mmproj-F16.gguf"),
         )
+
+    def test_ruta_relativa_slot_save_path_se_resuelve_desde_la_raiz(self):
+        motor = _validar_motor(
+            {"extra_args": ["--slot-save-path", "./slots"]},
+            "agente.yaml",
+        )
+        argumentos = construir_argumentos(
+            Path("llama-server"),
+            Path("modelo.gguf"),
+            motor,
+        )
+
+        indice = argumentos.index("--slot-save-path")
+        self.assertEqual(argumentos[indice + 1], str(BASE_DIR / "slots"))
 
     def test_ubatch_size_invalido_se_rechaza(self):
         for valor in (0, -1, True, 1.5, "512"):

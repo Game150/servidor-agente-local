@@ -201,6 +201,182 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peticiones[1]["messages"][-1]["content"], "fragmento")
         self.assertEqual(json.loads(respuesta.body)["choices"][0]["message"]["content"], "Listo")
 
+    async def test_execute_textual_sin_stream_ejecuta_solo_herramienta_interna(self):
+        peticiones = []
+
+        def responder(request):
+            peticiones.append(json.loads(request.content))
+            if len(peticiones) == 1:
+                return httpx.Response(200, json={"choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": (
+                            'Buscando. <execute>buscar_codigo("dispatch", 5);</execute>'
+                            '<execute>buscar_codigo("dispatch", 5);</execute>'
+                        ),
+                    },
+                    "finish_reason": "stop",
+                }]})
+            return httpx.Response(200, json={"choices": [{
+                "message": {"role": "assistant", "content": "Encontré los archivos."},
+                "finish_reason": "stop",
+            }]})
+
+        payload = {"messages": [{"role": "user", "content": "Busca dispatch"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        main._inyectar_herramientas(payload, {}, codigo=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
+            with patch(
+                "app.main._buscar_codigo_interno", new=AsyncMock(return_value="resultados")
+            ) as buscar:
+                respuesta = await main._completar_sin_stream(
+                    cliente, payload, busqueda_codigo=True
+                )
+
+        buscar.assert_awaited_once_with("dispatch", 5)
+        self.assertEqual(len(peticiones), 2)
+        self.assertEqual(peticiones[1]["messages"][-2]["tool_calls"][0]["function"]["name"], "buscar_codigo")
+        self.assertEqual(json.loads(respuesta.body)["choices"][0]["message"]["content"], "Encontré los archivos.")
+
+    def test_execute_textual_no_ejecuta_herramientas_ajenas_a_la_api(self):
+        contenido = '<execute>run_shell({ command: "echo test" });</execute>'
+        payload = {"tools": [{"type": "function", "function": {"name": "run_shell"}}]}
+
+        limpio, llamadas = main._extraer_bloques_execute(contenido, payload, {}, False)
+
+        self.assertEqual(limpio, contenido)
+        self.assertEqual(llamadas, [])
+
+    def test_execute_textual_admite_cargar_skill_listada(self):
+        skills = {"documentacion": {"content": "Instrucciones de documentación."}}
+        payload = {"tools": [main.HERRAMIENTA_SKILL]}
+
+        limpio, llamadas = main._extraer_bloques_execute(
+            '<execute>cargar_skill("documentacion");</execute>',
+            payload,
+            skills,
+            False,
+        )
+
+        self.assertEqual(limpio, "")
+        self.assertEqual(llamadas[0]["function"]["name"], "cargar_skill")
+        self.assertEqual(
+            json.loads(llamadas[0]["function"]["arguments"]),
+            {"name": "documentacion"},
+        )
+
+    async def test_execute_textual_indexa_con_la_herramienta_interna(self):
+        peticiones = []
+
+        def responder(request):
+            peticiones.append(json.loads(request.content))
+            if len(peticiones) == 1:
+                return httpx.Response(200, json={"choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "<execute>indexar_proyecto({ reconstruir: false });</execute>",
+                    },
+                    "finish_reason": "stop",
+                }]})
+            return httpx.Response(200, json={"choices": [{
+                "message": {"role": "assistant", "content": "Índice actualizado."},
+                "finish_reason": "stop",
+            }]})
+
+        payload = {"messages": [{"role": "user", "content": "Indexa el proyecto"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        main._inyectar_herramientas(payload, {}, codigo=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
+            with patch(
+                "app.main._indexar_codigo_interno",
+                new=AsyncMock(return_value="Índice actualizado"),
+            ) as indexar:
+                respuesta = await main._completar_sin_stream(
+                    cliente, payload, busqueda_codigo=True
+                )
+
+        indexar.assert_awaited_once_with(False)
+        self.assertEqual(len(peticiones), 2)
+        self.assertEqual(
+            peticiones[1]["messages"][-2]["tool_calls"][0]["function"]["name"],
+            "indexar_proyecto",
+        )
+        self.assertEqual(
+            json.loads(respuesta.body)["choices"][0]["message"]["content"],
+            "Índice actualizado.",
+        )
+
+    async def test_execute_textual_en_stream_ejecuta_y_oculta_el_bloque(self):
+        peticiones = []
+        primer_stream = b"".join([
+            evento_sse({"id": "chatcmpl-1", "choices": [{
+                "index": 0, "delta": {"role": "assistant"}, "finish_reason": None,
+            }]}),
+            evento_sse({"id": "chatcmpl-1", "choices": [{
+                "index": 0, "delta": {"content": "Buscando. <exe"}, "finish_reason": None,
+            }]}),
+            evento_sse({"id": "chatcmpl-1", "choices": [{
+                "index": 0,
+                "delta": {
+                    "content": (
+                        'cute>buscar_codigo("dispatch", 5);</execute>'
+                        '<execute>buscar_codigo("dispatch", 5);</execute>'
+                    )
+                },
+                "finish_reason": None,
+            }]}),
+            evento_sse({"id": "chatcmpl-1", "choices": [{
+                "index": 0, "delta": {}, "finish_reason": "stop",
+            }]}),
+            b"data: [DONE]\n\n",
+        ])
+        segundo_stream = b"".join([
+            evento_sse({"id": "chatcmpl-2", "choices": [{
+                "index": 0, "delta": {"role": "assistant", "content": "Listo"},
+                "finish_reason": None,
+            }]}),
+            evento_sse({"id": "chatcmpl-2", "choices": [{
+                "index": 0, "delta": {}, "finish_reason": "stop",
+            }]}),
+            b"data: [DONE]\n\n",
+        ])
+
+        def responder(request):
+            peticiones.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=httpx.ByteStream(segundo_stream),
+            )
+
+        payload = {
+            "model": "local",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Busca dispatch"}],
+        }
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        main._inyectar_herramientas(payload, {}, codigo=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as cliente:
+            with patch(
+                "app.main._buscar_codigo_interno", new=AsyncMock(return_value="resultados")
+            ) as buscar:
+                respuesta = httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=httpx.ByteStream(primer_stream),
+                )
+                salida = b"".join([
+                    evento async for evento in main._completar_con_stream(
+                        cliente, payload, respuesta, busqueda_codigo=True
+                    )
+                ])
+
+        buscar.assert_awaited_once_with("dispatch", 5)
+        self.assertEqual(len(peticiones), 1)
+        self.assertIn(b"Listo", salida)
+        self.assertNotIn(b"<execute>", salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
     async def test_indexacion_codigo_interna_se_ofrece_y_ejecuta_solo_con_busqueda_activa(self):
         peticiones = []
 

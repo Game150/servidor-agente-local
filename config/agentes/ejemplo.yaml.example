@@ -51,9 +51,57 @@ motor:
   flash_attn: "auto"
   # Hilos CPU; null usa el valor por defecto.
   threads: 4
+
   # Argumentos adicionales de llama-server, cada opcion/valor como elemento.
-  # Para vision agrega, por ejemplo: ["--mmproj", "proyectores/mmproj-F16.gguf"].
-  extra_args: []
+  # Nota: No dupliques aqui flags que ya define el bloque motor (como -c, -b, -ub, -ngl, -np, -ctk, -ctv, -fa, -t).
+  extra_args:
+    - "--threads-batch"
+    - "6"
+    - "--load-mode"
+    - "mmap"
+    - "--fit"
+    - "on"
+    - "--fit-target"
+    - "512"
+    - "--cont-batching"
+    - "--slot-save-path"
+    - "./slots"
+    - "--timeout"
+    - "600"
+    - "--no-webui"
+
+  # --- Opciones extra disponibles de llama-server (copia los pares a extra_args si los necesitas) ---
+  # Memoria y Ajuste:
+  #   "--fit-ctx", "4096"           # Contexto minimo permitido si --fit reduce memoria
+  #   "--mlock"                     # Bloquea el modelo en RAM fisica (evita swap; es flag solo, sin valor)
+  #   "--no-kv-offload"             # Mantiene la cache KV en RAM en lugar de VRAM (flag solo)
+  #   "--cache-reuse", "256"        # Minimo de tokens para reutilizar cache de prompts previos
+  #
+  # Hardware y Multi-GPU / MoE:
+  #   "--split-mode", "layer"       # Division multi-GPU: "none", "layer" o "row"
+  #   "--main-gpu", "0"             # Indice de la GPU principal
+  #   "--tensor-split", "0.5,0.5"   # Proporcion de carga entre multiples GPUs
+  #   "--cpu-moe"                   # Mantiene expertos MoE en RAM (ideal para modelos MoE grandes, flag solo)
+  #   "--override-tensor", "ffn_.*_exps.=CPU" # Enruta tensores especificos a CPU o GPU
+  #   "--cpu-strict", "1"           # Fuerza afinidad estricta de hilos de CPU (0 o 1)
+  #
+  # Multimodalidad, LoRA y Plantillas:
+  #   "--mmproj", "proyectores/mmproj-F16.gguf" # Proyector para modelos de vision/audio
+  #   "--lora", "rutas/adaptador.gguf"          # Aplica un adaptador LoRA
+  #   "--jinja"                     # Activa motor de plantillas Jinja para tool-calling/chat (flag solo)
+  #   "--chat-template", "chatml"   # Fuerza una plantilla de chat especifica
+  #   "--reasoning-format", "deepseek" # Formato de extraccion de pensamiento ("none", "deepseek", "auto")
+  #
+  # Decodificacion Especulativa (con modelo borrador):
+  #   "--model-draft", "modelos/draft.gguf" # Modelo pequeno para acelerar generacion
+  #   "--gpu-layers-draft", "auto"  # Capas GPU para el modelo borrador
+  #   "--draft-max", "16"           # Maximo de tokens especulativos por paso
+  #
+  # Rendimiento y API (ya incluidos en extra_args arriba):
+  #   "--cont-batching"             # Activa continuous batching (flag solo)
+  #   "--slot-save-path", "./slots" # Estados de cache en BASE_DIR/slots; ruta relativa a la raiz del proyecto
+  #   "--timeout", "600"            # Tiempo limite de lectura/escritura del servidor en segundos
+  #   "--no-webui"                  # Desactiva la interfaz web de llama-server (flag solo)
 
   # Decodificacion especulativa ngram-mod; desactivada por defecto.
   ngram_mod: false

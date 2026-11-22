@@ -86,12 +86,18 @@ EMBEDDINGS_HOST = (
 EMBEDDINGS_PORT = _entero("EMBEDDINGS_PORT", 8081)
 EMBEDDINGS_CTX_SIZE = _entero("EMBEDDINGS_CTX_SIZE", 2048)
 EMBEDDINGS_GPU_LAYERS = _entero("EMBEDDINGS_GPU_LAYERS", 0)
+EMBEDDINGS_THREADS = _entero("EMBEDDINGS_THREADS", 6)
+EMBEDDINGS_THREADS_BATCH = _entero("EMBEDDINGS_THREADS_BATCH", 6)
 if not 1 <= EMBEDDINGS_PORT <= 65535:
     raise ValueError("EMBEDDINGS_PORT debe estar entre 1 y 65535.")
 if EMBEDDINGS_CTX_SIZE <= 0:
     raise ValueError("EMBEDDINGS_CTX_SIZE debe ser mayor que 0.")
 if EMBEDDINGS_GPU_LAYERS < 0:
     raise ValueError("EMBEDDINGS_GPU_LAYERS debe ser mayor o igual a 0.")
+if EMBEDDINGS_THREADS <= 0:
+    raise ValueError("EMBEDDINGS_THREADS debe ser mayor que 0.")
+if EMBEDDINGS_THREADS_BATCH <= 0:
+    raise ValueError("EMBEDDINGS_THREADS_BATCH debe ser mayor que 0.")
 
 # Búsqueda semántica interna, sobre un único proyecto configurado explícitamente.
 CODE_SEARCH_ENABLED = _booleano("CODE_SEARCH_ENABLED", False)

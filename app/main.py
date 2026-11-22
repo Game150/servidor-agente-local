@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 
 import httpx
+import yaml
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exception_handlers import (
     http_exception_handler,
@@ -29,6 +30,8 @@ from app.nucleo.config import (
     EMBEDDINGS_HOST,
     EMBEDDINGS_MODEL,
     EMBEDDINGS_PORT,
+    EMBEDDINGS_THREADS,
+    EMBEDDINGS_THREADS_BATCH,
     INFERENCE_TIMEOUT_MINUTES,
     LLAMA_URL,
     LOG_DIR,
@@ -543,6 +546,8 @@ async def _asegurar_motor_embeddings() -> None:
             "ctx_size": EMBEDDINGS_CTX_SIZE,
             "batch_size": EMBEDDINGS_CTX_SIZE,
             "ubatch_size": EMBEDDINGS_CTX_SIZE,
+            "threads": EMBEDDINGS_THREADS,
+            "threads_batch": EMBEDDINGS_THREADS_BATCH,
             "parallel": 1,
             "cache_type_k": "q8_0",
             "cache_type_v": "f16",
@@ -764,6 +769,219 @@ def _nombres_herramientas(llamadas: list) -> str:
     return ", ".join(
         str(llamada.get("function", {}).get("name", "?")) for llamada in llamadas if isinstance(llamada, dict)
     )
+
+
+_BLOQUE_EXECUTE = re.compile(r"<execute>\s*(.*?)\s*</execute>", re.DOTALL)
+_LLAMADA_EXECUTE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(\{[^{}]*\}|[^(){}]*)\s*\)\s*;?"
+)
+
+
+def _argumentos_execute(nombre: str, texto: str) -> dict | None:
+    try:
+        if texto.startswith("{"):
+            argumentos = yaml.safe_load(texto)
+            if not isinstance(argumentos, dict):
+                return None
+        else:
+            valores = yaml.safe_load(f"[{texto}]") if texto.strip() else []
+            if not isinstance(valores, list):
+                return None
+            if nombre == "buscar_codigo" and 1 <= len(valores) <= 2:
+                argumentos = {"consulta": valores[0]}
+                if len(valores) == 2:
+                    argumentos["limite"] = valores[1]
+            elif nombre == "buscar_en_web" and len(valores) == 1:
+                argumentos = {"query": valores[0]}
+            elif nombre == "cargar_skill" and len(valores) == 1:
+                argumentos = {"name": valores[0]}
+            elif nombre == "indexar_proyecto" and (
+                not valores or (len(valores) == 1 and type(valores[0]) is bool)
+            ):
+                argumentos = {"reconstruir": valores[0]} if valores else {}
+            else:
+                return None
+    except yaml.YAMLError:
+        return None
+
+    return argumentos if all(isinstance(clave, str) for clave in argumentos) else None
+
+
+def _clave_llamada_execute(llamada: dict) -> tuple[str, str]:
+    funcion = llamada["function"]
+    argumentos = json.loads(funcion["arguments"])
+    return funcion["name"], json.dumps(argumentos, ensure_ascii=False, sort_keys=True)
+
+
+def _parsear_bloque_execute(
+    bloque: str, payload: dict, skills: dict, codigo: bool
+) -> list[dict] | None:
+    herramientas = payload.get("tools")
+    nombres_declarados = {
+        funcion.get("name")
+        for herramienta in herramientas if isinstance(herramienta, dict)
+        for funcion in [herramienta.get("function")]
+        if isinstance(funcion, dict)
+    } if isinstance(herramientas, list) else set()
+    llamadas = []
+    posicion = 0
+
+    while posicion < len(bloque):
+        while posicion < len(bloque) and (bloque[posicion].isspace() or bloque[posicion] == ";"):
+            posicion += 1
+        if posicion == len(bloque):
+            break
+        coincidencia = _LLAMADA_EXECUTE.match(bloque, posicion)
+        if coincidencia is None:
+            return None
+
+        nombre, texto_argumentos = coincidencia.groups()
+        if nombre not in nombres_declarados or nombre not in (
+            "buscar_codigo", "indexar_proyecto", "buscar_en_web", "cargar_skill"
+        ):
+            return None
+        argumentos = _argumentos_execute(nombre, texto_argumentos)
+        if argumentos is None:
+            return None
+
+        if nombre == "buscar_codigo":
+            if "query" in argumentos and "consulta" not in argumentos:
+                argumentos["consulta"] = argumentos.pop("query")
+            if "limit" in argumentos and "limite" not in argumentos:
+                argumentos["limite"] = argumentos.pop("limit")
+
+        llamada = {
+            "id": f"execute-{len(llamadas) + 1}",
+            "type": "function",
+            "function": {
+                "name": nombre,
+                "arguments": json.dumps(argumentos, ensure_ascii=False),
+            },
+        }
+        if not _es_herramienta_interna(llamada, skills, codigo):
+            return None
+        if not any(_clave_llamada_execute(anterior) == _clave_llamada_execute(llamada) for anterior in llamadas):
+            llamadas.append(llamada)
+            if len(llamadas) > MAX_LLAMADAS_HERRAMIENTAS:
+                return None
+        posicion = coincidencia.end()
+
+    return llamadas or None
+
+
+def _extraer_bloques_execute(
+    contenido: str, payload: dict, skills: dict, codigo: bool
+) -> tuple[str, list[dict]]:
+    bloques = list(_BLOQUE_EXECUTE.finditer(contenido))
+    if not bloques:
+        return contenido, []
+
+    llamadas = []
+    claves = set()
+    for bloque in bloques:
+        extraidas = _parsear_bloque_execute(bloque.group(1), payload, skills, codigo)
+        if not extraidas:
+            return contenido, []
+        for llamada in extraidas:
+            clave = _clave_llamada_execute(llamada)
+            if clave in claves:
+                continue
+            if len(llamadas) >= MAX_LLAMADAS_HERRAMIENTAS:
+                return contenido, []
+            claves.add(clave)
+            llamada["id"] = f"execute-{len(llamadas) + 1}"
+            llamadas.append(llamada)
+
+    limpio = _BLOQUE_EXECUTE.sub("", contenido).strip()
+    return limpio, llamadas
+
+
+def _filtrar_execute_stream(fragmento: str, estado: dict) -> str:
+    pendiente = estado.get("execute_pendiente", "") + fragmento
+    salida = []
+
+    while pendiente:
+        if not estado.get("execute_dentro"):
+            inicio = pendiente.find("<execute>")
+            if inicio < 0:
+                maximo = min(len(pendiente), len("<execute>") - 1)
+                conservar = next(
+                    (n for n in range(maximo, 0, -1)
+                     if pendiente.endswith("<execute>"[:n])),
+                    0,
+                )
+                salida.append(pendiente[:-conservar] if conservar else pendiente)
+                pendiente = pendiente[-conservar:] if conservar else ""
+                break
+            salida.append(pendiente[:inicio])
+            pendiente = pendiente[inicio + len("<execute>"):]
+            estado["execute_dentro"] = True
+            estado["execute_bloque"] = ""
+            continue
+
+        cierre = pendiente.find("</execute>")
+        if cierre < 0:
+            estado["execute_bloque"] += pendiente
+            pendiente = ""
+            if len(estado["execute_bloque"]) > MAX_CARACTERES_ARGUMENTOS:
+                salida.append("<execute>" + estado.pop("execute_bloque"))
+                estado["execute_dentro"] = False
+            break
+
+        bloque = estado.get("execute_bloque", "") + pendiente[:cierre]
+        llamadas = _parsear_bloque_execute(
+            bloque,
+            estado.get("payload", {}),
+            estado.get("skills", {}),
+            estado.get("codigo", False),
+        )
+        if llamadas:
+            existentes = estado.setdefault("execute_llamadas_candidatas", [])
+            claves = {_clave_llamada_execute(anterior) for anterior in existentes}
+            nuevas = [
+                llamada for llamada in llamadas
+                if _clave_llamada_execute(llamada) not in claves
+            ]
+            if len(existentes) + len(nuevas) <= MAX_LLAMADAS_HERRAMIENTAS:
+                for llamada in nuevas:
+                    llamada["id"] = f"execute-{len(existentes) + 1}"
+                    claves.add(_clave_llamada_execute(llamada))
+                    existentes.append(llamada)
+                if nuevas:
+                    estado.setdefault("execute_bloques_candidatos", []).append(
+                        "<execute>" + bloque + "</execute>"
+                    )
+            else:
+                salida.append("<execute>" + bloque + "</execute>")
+        else:
+            salida.append("<execute>" + bloque + "</execute>")
+
+        pendiente = pendiente[cierre + len("</execute>"):]
+        estado["execute_dentro"] = False
+        estado["execute_bloque"] = ""
+
+    estado["execute_pendiente"] = pendiente
+    return "".join(salida)
+
+
+def _finalizar_execute_stream(estado: dict) -> tuple[str, list[dict]]:
+    literal = ""
+    if estado.get("execute_dentro"):
+        literal = "<execute>" + estado.get("execute_bloque", "")
+        estado["execute_dentro"] = False
+        estado["execute_bloque"] = ""
+    literal += estado.get("execute_pendiente", "")
+    estado["execute_pendiente"] = ""
+
+    candidatas = estado.get("execute_llamadas_candidatas", [])
+    bloques = estado.get("execute_bloques_candidatos", [])
+    if (
+        estado.get("motivo") == "stop"
+        and not estado.get("vio_tool_calls")
+        and candidatas
+    ):
+        return literal, candidatas
+    return literal + "".join(bloques), []
 
 
 async def _ejecutar_herramientas(
@@ -1085,6 +1303,15 @@ async def _completar_sin_stream(
                 cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
 
         tool_calls = mensaje.get("tool_calls")
+        if not tool_calls and isinstance(mensaje.get("content"), str):
+            limpio, llamadas_execute = _extraer_bloques_execute(
+                mensaje["content"], payload, skills, busqueda_codigo
+            )
+            if llamadas_execute:
+                mensaje["content"] = limpio
+                mensaje["tool_calls"] = llamadas_execute
+                tool_calls = llamadas_execute
+
         if not tool_calls:
             _registrar_consumo(datos, contexto, elecciones[0].get("finish_reason"))
             tokens = _tokens_uso(datos)
@@ -1368,6 +1595,11 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
     if estado["llamada_invalida"] or estado.get("finalizacion_invalida"):
         return
 
+    llamadas_execute = estado.get("llamadas_execute_finales")
+    if llamadas_execute:
+        estado["llamadas_internas"] = llamadas_execute
+        return
+
     if estado.get("motivo") == "tool_calls" and not llamadas:
         estado["llamada_invalida"] = True
         return
@@ -1484,6 +1716,7 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
     uso_retenido = isinstance(datos.get("usage"), dict)
     if uso_retenido:
         datos = {clave: valor for clave, valor in datos.items() if clave != "usage"}
+    execute_modificado = False
     if isinstance(elecciones, list):
         for eleccion in elecciones:
             if isinstance(eleccion, dict) and eleccion.get("finish_reason") is not None:
@@ -1498,6 +1731,14 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
         if isinstance(eleccion, dict):
             delta = eleccion.get("delta")
             if isinstance(delta, dict):
+                texto = delta.get("content")
+                if isinstance(texto, str) and texto:
+                    filtrado = _filtrar_execute_stream(texto, estado)
+                    execute_modificado = filtrado != texto
+                    if filtrado:
+                        delta["content"] = filtrado
+                    else:
+                        delta.pop("content", None)
                 for campo in ("content", "reasoning_content"):
                     if isinstance(delta.get(campo), str) and delta[campo]:
                         estado["texto_asistente"].setdefault(campo, []).append(delta[campo])
@@ -1540,6 +1781,22 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
 
     evento_sin_llamadas = _acumular_llamadas_stream(datos, estado)
 
+    if termina:
+        texto_execute, llamadas_execute = _finalizar_execute_stream(estado)
+        if llamadas_execute:
+            estado["llamadas_execute_finales"] = llamadas_execute
+        if texto_execute:
+            estado["texto_asistente"].setdefault("content", []).append(texto_execute)
+            evento = {clave: datos[clave] for clave in (
+                "id", "object", "created", "model", "system_fingerprint"
+            ) if clave in datos}
+            evento["choices"] = [{
+                "index": 0,
+                "delta": {"content": texto_execute},
+                "finish_reason": None,
+            }]
+            yield _codificar_evento_sse(evento)
+
     if evento_sin_llamadas is not None:
         evento_llamadas = _evento_llamadas_sse(datos)
         if evento_llamadas is not None:
@@ -1574,7 +1831,7 @@ async def _procesar_evento_stream(lineas: list[str], estado: dict):
         estado["eventos_finales"].append(_codificar_evento_sse(final))
         return
 
-    if uso_retenido:
+    if uso_retenido or execute_modificado:
         yield _codificar_evento_sse(datos)
     else:
         yield ("\n".join(lineas) + "\n\n").encode("utf-8")
@@ -1614,6 +1871,10 @@ async def _completar_con_stream(
             "vio_tool_calls": False,
             "llamada_invalida": False,
             "texto_asistente": {},
+            "payload": payload,
+            "execute_pendiente": "",
+            "execute_dentro": False,
+            "execute_bloque": "",
             "skills": skills,
             "codigo": busqueda_codigo,
             "contexto": contexto,

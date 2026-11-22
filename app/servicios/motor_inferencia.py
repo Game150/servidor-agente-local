@@ -74,6 +74,9 @@ def construir_argumentos(
     if motor.get("threads"):
         argumentos += ["-t", str(motor["threads"])]
 
+    if motor.get("threads_batch"):
+        argumentos += ["-tb", str(motor["threads_batch"])]
+
     extra_args = list(motor.get("extra_args", []))
 
     if motor.get("ngram_mod"):
@@ -111,11 +114,10 @@ def construir_argumentos(
                 argumentos += [opcion, str(motor[campo])]
 
     for indice, argumento in enumerate(extra_args[:-1]):
-        if argumento == "--mmproj":
-            ruta_mmproj = Path(extra_args[indice + 1])
-            if not ruta_mmproj.is_absolute():
-                extra_args[indice + 1] = str(BASE_DIR / ruta_mmproj)
-            break
+        if argumento in ("--mmproj", "--slot-save-path"):
+            ruta = Path(extra_args[indice + 1])
+            if not ruta.is_absolute():
+                extra_args[indice + 1] = str(BASE_DIR / ruta)
     argumentos += extra_args
 
     return argumentos

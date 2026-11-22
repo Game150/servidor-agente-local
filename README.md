@@ -159,6 +159,8 @@ EMBEDDINGS_HOST=127.0.0.1
 EMBEDDINGS_PORT=8081
 EMBEDDINGS_CTX_SIZE=2048
 EMBEDDINGS_GPU_LAYERS=0
+EMBEDDINGS_THREADS=6
+EMBEDDINGS_THREADS_BATCH=6
 ```
 
 | Variable | Valor predeterminado | Función |
@@ -168,8 +170,10 @@ EMBEDDINGS_GPU_LAYERS=0
 | `EMBEDDINGS_PORT` | `8081` | Puerto interno del proceso de embeddings; debe estar libre y ser distinto del puerto del motor de chat. |
 | `EMBEDDINGS_CTX_SIZE` | `2048` | Tamaño de contexto del motor de embeddings, en tokens. Debe ser mayor que cero. También se usa como tamaño de batch y microbatch. |
 | `EMBEDDINGS_GPU_LAYERS` | `0` | Capas que se intentan cargar en GPU. `0` usa CPU; un valor mayor puede usar VRAM y acelerar el procesamiento. |
+| `EMBEDDINGS_THREADS` | `6` | Hilos para evaluación del modelo (`-t`). |
+| `EMBEDDINGS_THREADS_BATCH` | `6` | Hilos para procesamiento por lotes (`-tb`), usado especialmente al calcular embeddings. |
 
-Esta configuración es independiente de los YAML de agentes. Por ahora no hay ajustes propios de hilos, paralelismo o argumentos adicionales para embeddings; el motor usa un slot. Un contexto mayor puede requerir más memoria, y el límite efectivo también depende del modelo y de llama.cpp. Los resultados dependen del GGUF, su configuración de pooling y la versión de llama.cpp.
+Esta configuración es independiente de los YAML de agentes. Embeddings usa un slot y, por defecto, no descarga capas a la GPU. Los valores de hilos son ajustables según los núcleos disponibles; subirlos por encima de los núcleos físicos no garantiza más velocidad. Un contexto mayor puede requerir más memoria, y el límite efectivo también depende del modelo y de llama.cpp. Los resultados dependen del GGUF, su configuración de pooling y la versión de llama.cpp.
 
 Reinicia la API después de cambiar `.env`. Si también usas el MCP, reinicia su proceso en el cliente para que vuelva a leer la configuración. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
 
@@ -358,6 +362,8 @@ La consola registra el inicio, la finalización o el fallo de cada búsqueda, si
 
 El servidor incorpora como máximo tres resultados y limita su tamaño. Los trata como información externa no confiable, no como instrucciones. Las búsquedas y cargas de skills comparten un máximo de tres llamadas y tres iteraciones de herramientas por solicitud.
 Cuando hay herramientas habilitadas, el servidor solo admite una respuesta por solicitud (`n: 1`); `n > 1` devuelve un error HTTP 400 para evitar mezclar llamadas de distintas respuestas.
+
+Además de las `tool_calls` estándar, la API reconoce bloques completos `<execute>...</execute>` con llamadas simples a `buscar_codigo`, `indexar_proyecto`, `buscar_en_web` o `cargar_skill`, siempre que esa herramienta esté declarada para la solicitud. Admite argumentos por nombre en un objeto o posicionales (por ejemplo, `buscar_codigo("router", 5)`), elimina llamadas idénticas repetidas y procesa las llamadas internas con las mismas validaciones y límites. La indexación conserva sus restricciones: se ofrece solo con búsqueda de código habilitada, y el modelo debe usarla cuando el usuario pide indexar o actualizar el workspace. No ejecuta código dentro del bloque ni herramientas del cliente u otros nombres; para modelos que emiten este formato, el bloque puede aparecer en el prompt.
 
 Si el modelo solicita en la misma respuesta herramientas internas y herramientas del cliente, se devuelven solo las del cliente y se registra una advertencia; las internas no se ejecutan en esa vuelta.
 
@@ -693,6 +699,7 @@ Los parámetros del bloque `motor` permiten ajustar el uso de recursos:
 - Los agentes activos usan `gpu_layers: "auto"` y `--fit-target 512` para reservar 512 MiB por dispositivo. Si no alcanza la VRAM, algunas capas pueden ejecutarse en CPU; eso puede reducir la velocidad, pero evita fijar manualmente un número de capas para una tarjeta concreta. Los contextos y batches de cada perfil siguen siendo límites explícitos.
 - `parallel`: cantidad de solicitudes que el motor puede atender en paralelo; más paralelismo puede consumir más memoria y reducir el contexto disponible por solicitud.
 - Los agentes activos usan `--load-mode mmap` en `motor.extra_args`: accede a los pesos GGUF mediante memory mapping en lugar de bloquearlos en RAM con `mlock`. Esto no cambia el offload a GPU; lo determinan `gpu_layers` y la memoria disponible.
+- `motor.extra_args` también permite opciones de servidor como `--cont-batching`, `--slot-save-path ./slots`, `--timeout 600` y `--no-webui`, si la versión de llama.cpp las admite. Las rutas relativas de `--slot-save-path` y `--mmproj` se resuelven desde la raíz del proyecto. El guardado de slots añade E/S a disco y `--timeout` limita la inactividad de lectura/escritura del servidor; no sustituye al timeout de inferencia del cliente.
 
 Cambia un valor por vez y compara el resultado. No hay una configuración óptima universal: depende del modelo, su cuantización y el hardware.
 

@@ -28,9 +28,7 @@ motor:
   batch_size: 2048
   ubatch_size: 256
   gpu_layers: "auto"
-  threads: 6
-  # Usa mmap y el proyector visual local.
-  extra_args: ["--threads-batch", "6", "--mmproj", "proyectores/mmproj-F16.gguf", "--load-mode", "mmap", "--fit", "on", "--fit-target", "512"]
+  extra_args: ["--load-mode", "dio", "--fit", "on", "--fit-target", "768", "--jinja", "--mmproj", "proyectores/mmproj-F16.gguf", "--no-webui"]
   parallel: 1
   cache_type_k: q8_0
   cache_type_v: q8_0
