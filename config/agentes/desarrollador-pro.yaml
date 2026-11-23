@@ -1,11 +1,10 @@
-
-# Rol: desarrollador. Escala: pro (8B).
+# Rol: desarrollador. Escala: pro (9B).
 id: desarrollador-pro
-nombre: Agente Desarrollador Pro (Granite 4.2 8B)
+nombre: Agente Desarrollador Pro (DeepSeek-V4-Pro Qwen3.5 9B Heretic)
 descripcion: Asistente especializado en desarrollo de software para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
 
-# IBM Granite 4.2 8B Instruct - GGUF Q4_K_M (bartowski)
-modelo: granite-4.2-8b-Q4_K_M
+# DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic - GGUF Q4_K_S
+modelo: DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_S
 
 perfil_prompt: desarrollo
 
@@ -14,27 +13,34 @@ system_prompt: |
   aproxima al límite.
 
 parametros:
-  # Parámetros recomendados por IBM
-  temperature: 1.0
-  top_p: 0.95
-  max_tokens: 8192
-  # Limita cada bloque de razonamiento, sin cambiar el límite de salida.
-  reasoning_budget_tokens: 1024
+  max_tokens: 6144
+  reasoning_budget_tokens: 512
   forzar: false
-  repeat_penalty: 1.05
-  
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  min_p: 0.0
+  presence_penalty: 0.0
+  repeat_penalty: 1.0
+
+
 forzar_parametros: [reasoning_budget_tokens]
 
 motor:
-  # Configuración inicial para RX 6600 XT 8 GB
-  ctx_size: 16384
-  batch_size: 1024
-  ubatch_size: 512
-  gpu_layers: "auto"
-  threads: 4
-  extra_args: ["--threads-batch", "6", "--load-mode", "mmap", "--fit", "on", "--fit-target", "512", "--no-webui"]
+  ctx_size: 26624
+  batch_size: 2048
+  ubatch_size: 1024
+  gpu_layers: 99
   parallel: 1
-  cache_type_k: q5_1
-  cache_type_v: q5_1
+  cache_type_k: q4_0
+  cache_type_v: q4_0
   flash_attn: "on"
+  threads: 6
+  extra_args:
+    - "--threads-batch"
+    - "8"
+    - "--load-mode"
+    - "dio"
+    - "--jinja"
+    - "--no-webui"
   ngram_mod: false

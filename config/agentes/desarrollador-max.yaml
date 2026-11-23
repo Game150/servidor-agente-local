@@ -1,9 +1,9 @@
-# Escala: max (9B); el contexto inicial se limita para la RX 6600 XT de 8 GiB.
+# Escala: max (9B); configuración de rendimiento para RX 6600 XT de 8 GiB.
 id: desarrollador-max
 nombre: Agente Desarrollador Max (Qwen3.5 9B)
-descripcion: Asistente de desarrollo con Qwen3.5 9B y contexto moderado para equipos con 8 GiB de VRAM.
+descripcion: Asistente de desarrollo con Qwen3.5 9B para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
 
-modelo: Qwen3.5-9B-Q4_K_M
+modelo: Qwen3.5-9B-Q4_K_S
 
 perfil_prompt: desarrollo
 
@@ -12,30 +12,34 @@ system_prompt: |
   aproxima al límite.
 
 parametros:
-  # Muestreo oficial de Qwen3.5 para tareas de programación con razonamiento.
+  max_tokens: 6144
+  reasoning_budget_tokens: 512
+  forzar: false
   temperature: 0.6
   top_p: 0.95
-  max_tokens: 8192
-  # Limita cada bloque de razonamiento, sin cambiar el límite de salida.
-  reasoning_budget_tokens:  512
-  forzar: false
   top_k: 20
   min_p: 0.0
   presence_penalty: 0.0
   repeat_penalty: 1.0
 
+
 forzar_parametros: [reasoning_budget_tokens]
 
 motor:
-  ctx_size: 32768
-  batch_size: 4096
-  ubatch_size: 4096
-  gpu_layers: "auto"
-  extra_args: ["--load-mode", "dio", "--fit", "on", "--fit-target", "768", "--jinja", "--no-webui"]
+  ctx_size: 26624
+  batch_size: 2048
+  ubatch_size: 1024
+  gpu_layers: 99
   parallel: 1
   cache_type_k: q4_0
   cache_type_v: q4_0
   flash_attn: "on"
+  threads: 6
+  extra_args:
+    - "--threads-batch"
+    - "8"
+    - "--load-mode"
+    - "dio"
+    - "--jinja"
+    - "--no-webui"
   ngram_mod: false
-
-  

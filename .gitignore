@@ -17,7 +17,7 @@ __pycache__/
 
 # Binarios locales de llama.cpp
 llama-b12600-bin-win-vulkan-x64/
-llama-b1382-windows-rocm-gfx103X-x64/
+llama-b12648-bin-win-rocm-10.0-x64
 
 # Proyectores multimodales descargados
 proyectores/

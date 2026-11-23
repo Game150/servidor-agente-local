@@ -9,6 +9,7 @@ from app.nucleo.config import BASE_DIR, resolver_llama_server
 from app.servicios.motor_inferencia import (
     MotorInferencia,
     construir_argumentos,
+    _entorno_proceso,
     huella_de,
     verificar_soporte_ngram_mod,
 )
@@ -17,6 +18,16 @@ from app.servicios.registro_modelos import buscar_modelo
 
 
 class LogDeCargaTests(unittest.TestCase):
+    def test_entorno_proceso_sin_runtime_no_modifica_path(self):
+        with patch("app.servicios.motor_inferencia.LLAMA_ROCM_RUNTIME_DIR", ""):
+            entorno = _entorno_proceso()
+
+        self.assertEqual(entorno["PATH"], os.environ.get("PATH", ""))
+        self.assertEqual(
+            {clave: valor for clave, valor in entorno.items() if clave != "PATH"},
+            {clave: valor for clave, valor in os.environ.items() if clave != "PATH"},
+        )
+
     def test_motor_embeddings_configura_cpu_y_hilos_de_batch(self):
         argumentos = construir_argumentos(
             Path("llama-server"),
@@ -207,9 +218,23 @@ class LogDeCargaTests(unittest.TestCase):
             ), patch(
                 "app.servicios.motor_inferencia.subprocess.Popen",
                 return_value=SimpleNamespace(),
+            ) as iniciar_proceso, patch(
+                "app.servicios.motor_inferencia.LLAMA_ROCM_RUNTIME_DIR",
+                str(Path(temporal) / "therock" / "bin"),
             ), self.assertLogs("uvicorn.error", level="INFO") as registro:
                 motor._lanzar(agente)
 
+        entorno = iniciar_proceso.call_args.kwargs["env"]
+        self.assertTrue(entorno["PATH"].startswith(
+            str(Path(temporal) / "therock" / "bin") + os.pathsep
+        ))
+        self.assertTrue(entorno["PATH"].endswith(
+            os.pathsep + os.environ.get("PATH", "")
+        ))
+        self.assertEqual(
+            {clave: valor for clave, valor in entorno.items() if clave != "PATH"},
+            {clave: valor for clave, valor in os.environ.items() if clave != "PATH"},
+        )
         self.assertIn(
             "llama-server seleccionado: carpeta=llama-b1382-windows-rocm-gfx103X-x64",
             "\n".join(registro.output),

@@ -1,36 +1,42 @@
-# Rol: trabajo.
+### 3. Gemma 4 E4B — Trabajo
+
 id: trabajo-gemma-4-e4b
 nombre: Agente de Trabajo Gemma 4 E4B
 descripcion: Asistente multimodal para hojas de cálculo, documentación, organización e investigación.
 
-# Nombre del archivo .gguf en MODELS_DIR (sin extensión)
+# Nombre del archivo .gguf en MODELS_DIR (sin extensión).
 modelo: gemma-4-E4B-it-UD-Q4_K_XL
 
 perfil_prompt: trabajo
 
 parametros:
-  # Valores oficiales incrustados en los metadatos del GGUF de Gemma 4 E4B
-  temperature: 1.0
-  top_p: 0.95
   max_tokens: 8192
   forzar: false
-  # Gemma 4 usa un bloque de pensamiento propio; 2048 permite tareas con imágenes/documentos.
-  reasoning_budget_tokens: 2048
+  reasoning_budget_tokens: 512
+  temperature: 1.0
+  top_p: 0.95
   top_k: 64
-  min_p: 0.0
+
 
 forzar_parametros: [reasoning_budget_tokens]
 
 motor:
-  # 32768 limita la caché; el ajuste automático puede descargar capas a CPU para dejar VRAM libre.
   ctx_size: 32768
-  # Benchmark RX 6600 XT/Vulkan con prompt de 4096: 2048/256 dio el mejor prefill medido.
-  batch_size: 2048
-  ubatch_size: 256
-  gpu_layers: "auto"
-  extra_args: ["--load-mode", "dio", "--fit", "on", "--fit-target", "768", "--jinja", "--mmproj", "proyectores/mmproj-F16.gguf", "--no-webui"]
+  batch_size: 1024
+  ubatch_size: 512
+  gpu_layers: 99
   parallel: 1
   cache_type_k: q8_0
   cache_type_v: q8_0
-  flash_attn: "auto"
+  flash_attn: "on"
+  threads: 6
+  extra_args:
+    - "--threads-batch"
+    - "8"
+    - "--load-mode"
+    - "dio"
+    - "--jinja"
+    - "--mmproj"
+    - "proyectores/mmproj-F16.gguf"
+    - "--no-webui"
   ngram_mod: false

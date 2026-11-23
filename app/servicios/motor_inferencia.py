@@ -14,6 +14,7 @@ from app.nucleo.config import (
     BASE_DIR,
     LLAMA_HOST,
     LLAMA_PORT,
+    LLAMA_ROCM_RUNTIME_DIR,
     LLAMA_URL,
     LOG_DIR,
     LOG_MAX_BYTES,
@@ -171,6 +172,16 @@ def _opciones_proceso() -> dict:
         return {"creationflags": subprocess.CREATE_NO_WINDOW}
 
     return {"start_new_session": True}
+
+
+def _entorno_proceso() -> dict[str, str]:
+    entorno = os.environ.copy()
+    if LLAMA_ROCM_RUNTIME_DIR:
+        ruta_actual = entorno.get("PATH", "")
+        entorno["PATH"] = os.pathsep.join(
+            parte for parte in (LLAMA_ROCM_RUNTIME_DIR, ruta_actual) if parte
+        )
+    return entorno
 
 
 def _puerto_ocupado(host: str = LLAMA_HOST, port: int = LLAMA_PORT) -> bool:
@@ -352,6 +363,7 @@ class MotorInferencia:
                 stdin=subprocess.DEVNULL,
                 stdout=registro,
                 stderr=subprocess.STDOUT,
+                env=_entorno_proceso(),
                 **_opciones_proceso(),
             )
 

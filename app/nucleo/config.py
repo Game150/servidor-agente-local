@@ -79,6 +79,7 @@ LOG_MAX_BYTES = _entero("LOG_MAX_BYTES", 5 * 1024 * 1024)
 LLAMA_HOST = os.getenv("LLAMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
 LLAMA_PORT = _entero("LLAMA_PORT", 8080)
 LLAMA_URL = f"http://{LLAMA_HOST}:{LLAMA_PORT}"
+LLAMA_ROCM_RUNTIME_DIR = os.getenv("LLAMA_ROCM_RUNTIME_DIR", "").strip()
 EMBEDDINGS_MODEL = os.getenv("EMBEDDINGS_MODEL", "").strip()
 EMBEDDINGS_HOST = (
     os.getenv("EMBEDDINGS_HOST", LLAMA_HOST).strip() or LLAMA_HOST
