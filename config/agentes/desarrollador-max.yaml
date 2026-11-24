@@ -1,9 +1,9 @@
 # Escala: max (9B); configuración de rendimiento para RX 6600 XT de 8 GiB.
 id: desarrollador-max
-nombre: Agente Desarrollador Max (Qwen3.5 9B)
-descripcion: Asistente de desarrollo con Qwen3.5 9B para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
+nombre: Agente Desarrollador Max (DeepSeek-R1-0528-Qwen3-8B)
+descripcion: Asistente de desarrollo con DeepSeek-R1-0528-Qwen3-8B para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
 
-modelo: Qwen3.5-9B-Q4_K_S
+modelo: DeepSeek-R1-0528-Qwen3-8B-Q4_K_M
 
 perfil_prompt: desarrollo
 
@@ -12,13 +12,11 @@ system_prompt: |
   aproxima al límite.
 
 parametros:
-  max_tokens: 6144
+  max_tokens: 4096
   reasoning_budget_tokens: 512
   forzar: false
   temperature: 0.6
   top_p: 0.95
-  top_k: 20
-  min_p: 0.0
   presence_penalty: 0.0
   repeat_penalty: 1.0
 
@@ -26,10 +24,10 @@ parametros:
 forzar_parametros: [reasoning_budget_tokens]
 
 motor:
-  ctx_size: 26624
+  ctx_size: 16384
   batch_size: 2048
   ubatch_size: 1024
-  gpu_layers: 99
+  gpu_layers: "auto"
   parallel: 1
   cache_type_k: q4_0
   cache_type_v: q4_0
@@ -40,6 +38,10 @@ motor:
     - "8"
     - "--load-mode"
     - "dio"
+    - "--fit"
+    - "on"
+    - "--fit-target"
+    - "768"
     - "--jinja"
     - "--no-webui"
   ngram_mod: false

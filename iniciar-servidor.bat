@@ -7,16 +7,25 @@ set "PYTHON=%CD%\.venv\Scripts\python.exe"
 
 if not exist "%PYTHON%" goto entorno_no_encontrado
 
-echo Iniciando Servidor Agente Local...
-echo API: http://127.0.0.1:8000
-echo Para detenerlo, presiona Ctrl+C.
+echo.
+echo ========================================
+echo   SERVIDOR AGENTE LOCAL
+echo ========================================
+echo.
+echo API disponible en: http://127.0.0.1:8000
+echo Para detenerla, presiona Ctrl+C.
+echo Los detalles tecnicos quedan en logs\.
 echo.
 
 "%PYTHON%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-config config\uvicorn-log.json
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
-echo El servidor se detuvo con codigo %EXIT_CODE%.
+if "%EXIT_CODE%"=="0" (
+  echo Servidor detenido correctamente.
+) else (
+  echo El servidor se detuvo con un error. Consulta logs\ y el mensaje anterior. Codigo: %EXIT_CODE%.
+)
 pause
 popd
 exit /b %EXIT_CODE%

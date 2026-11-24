@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -27,6 +28,55 @@ logger = logging.getLogger("uvicorn.error")
 
 # Opener sin proxy: nunca hay que pasar por un proxy para hablar con localhost.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def resumen_llama_linea(linea: str) -> str | None:
+    """Convierte eventos técnicos seleccionados en mensajes legibles."""
+    texto = linea.rstrip()
+    if not texto:
+        return None
+    if "print_timing:" in texto:
+        metrica = re.search(
+            r"(prompt eval time|eval time) =\s+[\d.]+ ms /\s+(\d+) tokens"
+            r"(?:\s+\([\s\d.]+ ms per token,\s+([\d.]+) tokens per second\))?",
+            texto,
+        )
+        if metrica:
+            tipo, tokens, velocidad = metrica.groups()
+            etiqueta = "Lectura del contexto" if tipo == "prompt eval time" else "Generación"
+            ritmo = f"{velocidad} tokens/s" if velocidad else "velocidad no informada"
+            return f"{etiqueta}: {ritmo} ({tokens} tokens)"
+        return None
+    if "model loaded" in texto:
+        return "Modelo preparado."
+    if "listening on " in texto:
+        direccion = texto.split("listening on ", 1)[1].strip()
+        return f"Motor disponible en {direccion}."
+    if "load_model: initializing" in texto:
+        coincidencia = re.search(r"n_ctx_slot = (\d+)", texto)
+        return (
+            f"Contexto preparado: {coincidencia.group(1)} tokens."
+            if coincidencia else "Contexto preparado."
+        )
+    if "llama threadpool init" in texto:
+        coincidencia = re.search(r"n_threads = (\d+)", texto)
+        return (
+            f"CPU: usando {coincidencia.group(1)} hilos."
+            if coincidencia else "CPU preparada."
+        )
+    if "failed to fit params" in texto:
+        return (
+            "No hay memoria suficiente para descargar todo en GPU; "
+            "parte del modelo puede quedar en CPU."
+        )
+    if "Template supports tool calls but does not natively describe tools" in texto:
+        return "La plantilla admite herramientas, pero puede no describirlas correctamente."
+    if "The UI is disabled" in texto:
+        return "Interfaz web desactivada."
+    if re.search(r"\sE\s", texto):
+        detalle = re.sub(r"^.*?\sE\s+\S+\s+", "", texto).strip()
+        return f"Error del motor: {detalle or texto}"
+    return None
 
 
 def huella_de(agente: dict) -> str:
@@ -228,6 +278,7 @@ class MotorInferencia:
         self._modelo: str | None = None
         self._huella: str | None = None
         self._listo = False
+        self._lector_log: threading.Thread | None = None
 
     # -- Estado -------------------------------------------------------------
 
@@ -287,7 +338,7 @@ class MotorInferencia:
             self._detener_proceso()
             inicio = time.monotonic()
             logger.info(
-                "Cargando modelo %s (agente=%s, ctx=%s)",
+                "Iniciando %s para el agente %s (contexto: %s tokens)...",
                 agente["modelo"],
                 agente["id"],
                 agente["motor"].get("ctx_size"),
@@ -295,7 +346,7 @@ class MotorInferencia:
             self._lanzar(agente)
             self._esperar_listo()
             logger.info(
-                "Modelo cargado: %s (agente=%s, %.1f s)",
+                "%s listo para el agente %s en %.1f s.",
                 agente["modelo"],
                 agente["id"],
                 time.monotonic() - inicio,
@@ -316,7 +367,7 @@ class MotorInferencia:
                 "del proyecto."
             )
 
-        logger.info("llama-server seleccionado: carpeta=%s", binario.parent.name)
+        logger.info("Motor de IA: %s.", binario.parent.name)
 
         modelo = buscar_modelo(agente["modelo"])
 
@@ -350,28 +401,55 @@ class MotorInferencia:
         if ruta_log.exists() and ruta_log.stat().st_size > LOG_MAX_BYTES:
             ruta_log.replace(ruta_log.with_name(ruta_log.name + ".1"))
 
-        with ruta_log.open("a", encoding="utf-8") as registro:
-            registro.write(
-                f"\n=== {datetime.now().isoformat(timespec='seconds')} "
-                f"agente={agente['id']} ===\n{' '.join(argumentos)}\n"
+        encabezado = (
+            f"\n=== {datetime.now().isoformat(timespec='seconds')} "
+            f"agente={agente['id']} ===\n{' '.join(argumentos)}\n"
+        )
+        proceso = subprocess.Popen(
+            argumentos,
+            cwd=str(binario.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=_entorno_proceso(),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_opciones_proceso(),
+        )
+        salida = getattr(proceso, "stdout", None)
+        if salida is not None:
+            self._lector_log = threading.Thread(
+                target=self._registrar_salida,
+                args=(salida, ruta_log, encabezado),
+                name="llama-server-log",
+                daemon=True,
             )
-            registro.flush()
-
-            proceso = subprocess.Popen(
-                argumentos,
-                cwd=str(binario.parent),
-                stdin=subprocess.DEVNULL,
-                stdout=registro,
-                stderr=subprocess.STDOUT,
-                env=_entorno_proceso(),
-                **_opciones_proceso(),
-            )
+            self._lector_log.start()
 
         with self._mu:
             self._proceso = proceso
             self._modelo = agente["modelo"]
             self._huella = huella_de(agente)
             self._listo = False
+
+    @staticmethod
+    def _registrar_salida(salida, ruta_log: Path, encabezado: str) -> None:
+        try:
+            with ruta_log.open("a", encoding="utf-8") as registro:
+                registro.write(encabezado)
+                registro.flush()
+                for linea in salida:
+                    registro.write(linea)
+                    registro.flush()
+                    resumen = resumen_llama_linea(linea)
+                    if resumen:
+                        if resumen.startswith(("Error del motor:", "No hay memoria suficiente")):
+                            logger.warning("[llama.cpp] %s", resumen)
+                        else:
+                            logger.info("[llama.cpp] %s", resumen)
+        finally:
+            salida.close()
 
     def _esperar_listo(self) -> None:
         limite = time.monotonic() + STARTUP_TIMEOUT
@@ -442,6 +520,10 @@ class MotorInferencia:
             proceso.kill()
             proceso.wait()
 
+        if self._lector_log is not None and self._lector_log is not threading.current_thread():
+            self._lector_log.join(timeout=2)
+            self._lector_log = None
+
         return True
 
     def detener(self) -> dict:
@@ -449,7 +531,7 @@ class MotorInferencia:
         habia = self._detener_proceso()
 
         if habia:
-            logger.info("Motor detenido por solicitud.")
+            logger.info("Motor de IA detenido.")
 
         return {
             "mensaje": (

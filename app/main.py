@@ -142,10 +142,12 @@ def _registrar_consumo(datos: dict, contexto: int | None, motivo: object) -> Non
     inicio = solicitud_inicio.get()
     duracion = f" duracion_s={time.monotonic() - inicio:.1f}" if inicio is not None else ""
     logger.info(
-        "Consumo de inferencia final: entrada=%s salida=%s total=%s contexto_por_slot=%s ocupacion=%s motivo=%s "
-        "prompt_tokens_s=%s generacion_tokens_s=%s cache_tokens=%s prompt_nuevos=%s%s",
+        "Respuesta lista: entrada=%s salida=%s total=%s contexto_por_slot=%s ocupacion=%s motivo=%s "
+        "prompt_tokens_s=%s generacion_tokens_s=%s cache_tokens=%s prompt_nuevos=%s "
+        "duracion=%s.",
         valor(entrada), valor(salida), valor(total), valor(contexto), ocupacion, motivo,
-        velocidad("prompt_per_second"), velocidad("predicted_per_second"), valor(cache), valor(prompt), duracion,
+        velocidad("prompt_per_second"), velocidad("predicted_per_second"), valor(cache), valor(prompt),
+        f"{time.monotonic() - inicio:.1f} s" if inicio is not None else "no disponible",
     )
 
 
@@ -1391,7 +1393,7 @@ async def _completar_sin_stream(
         inicio_herramientas = time.monotonic()
         mensajes_herramienta = await _ejecutar_herramientas(cliente, tool_calls, skills, busqueda_codigo)
         logger.info(
-            "Vuelta %d/%d: herramientas internas [%s] (%.1f s)",
+            "Herramientas %d/%d: %s (%.1f s)",
             iteracion + 1, MAX_ITERACIONES_HERRAMIENTAS, _nombres_herramientas(tool_calls),
             time.monotonic() - inicio_herramientas,
         )
@@ -2016,7 +2018,7 @@ async def completar_chat(request: Request, solicitud: dict):
             detail="Debes proporcionar una lista de mensajes.",
         )
     logger.info(
-        "Solicitud: agente=%s modelo=%s stream=%s mensajes=%d",
+        "Nueva conversación: agente=%s modelo=%s streaming=%s mensajes=%d",
         agente.get("id"), agente.get("modelo"), bool(solicitud.get("stream", False)), len(mensajes),
     )
     payload = construir_payload(agente, solicitud)

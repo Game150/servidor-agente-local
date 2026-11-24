@@ -688,6 +688,7 @@ Si configuraste `API_KEY`, agrega `Authorization: Bearer TU_CLAVE` a las solicit
 - **Error al cargar una skill:** revisa la carpeta y el mensaje de error: cualquier `SKILL.md` inválido puede hacer que falle la solicitud. Comprueba los campos, el nombre, la codificación y los límites explicados arriba.
 - **El modelo no usa la herramienta:** confirma que el cliente envíe solicitudes a `/v1/chat/completions` y que el modelo, la plantilla de chat y la configuración del cliente admitan tool calling.
 - **El primer mensaje tarda:** normalmente el modelo se está cargando. Consulta `GET /engine/status` y el archivo `logs/llama-server.log`.
+- La consola presenta mensajes breves con la hora, los datos del modelo, herramientas, advertencias y métricas finales en un formato de lectura rápida. Las líneas técnicas de solicitudes HTTP omiten la dirección del cliente. `logs/llama-server.log` conserva la salida completa y los arranques anteriores, pero no se vuelca al iniciar la API.
 
 ## Rendimiento
 

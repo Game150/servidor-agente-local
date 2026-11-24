@@ -11,6 +11,7 @@ from app.servicios.motor_inferencia import (
     construir_argumentos,
     _entorno_proceso,
     huella_de,
+    resumen_llama_linea,
     verificar_soporte_ngram_mod,
 )
 from app.servicios.registro_agentes import _validar_motor, obtener_agente
@@ -18,6 +19,23 @@ from app.servicios.registro_modelos import buscar_modelo
 
 
 class LogDeCargaTests(unittest.TestCase):
+    def test_resumen_llama_muestra_metricas_finales_sin_ruido_incremental(self):
+        self.assertIsNotNone(resumen_llama_linea(
+            "I slot print_timing: prompt eval time = 1000.00 ms / 500 tokens"
+        ))
+        self.assertIsNotNone(resumen_llama_linea(
+            "I slot print_timing: eval time = 500.00 ms / 100 tokens"
+        ))
+        self.assertIsNone(resumen_llama_linea(
+            "I slot print_timing: n_gen = 100, tg = 40 t/s"
+        ))
+        self.assertIsNotNone(resumen_llama_linea(
+            "E common_fit_params: failed to fit params to free device memory"
+        ))
+        self.assertIsNone(resumen_llama_linea(
+            "I slot print_timing: graphs reused = 100"
+        ))
+
     def test_entorno_proceso_sin_runtime_no_modifica_path(self):
         with patch("app.servicios.motor_inferencia.LLAMA_ROCM_RUNTIME_DIR", ""):
             entorno = _entorno_proceso()
@@ -188,8 +206,8 @@ class LogDeCargaTests(unittest.TestCase):
                 motor.asegurar(agente)
 
         salida = "\n".join(registro.output)
-        self.assertIn("Cargando modelo modelo-demo (agente=demo, ctx=4096)", salida)
-        self.assertIn("Modelo cargado: modelo-demo (agente=demo,", salida)
+        self.assertIn("Iniciando modelo-demo para el agente demo (contexto: 4096 tokens)...", salida)
+        self.assertIn("modelo-demo listo para el agente demo en", salida)
 
     def test_lanzar_registra_carpeta_del_llama_server(self):
         with tempfile.TemporaryDirectory() as temporal:
@@ -236,7 +254,7 @@ class LogDeCargaTests(unittest.TestCase):
             {clave: valor for clave, valor in os.environ.items() if clave != "PATH"},
         )
         self.assertIn(
-            "llama-server seleccionado: carpeta=llama-b1382-windows-rocm-gfx103X-x64",
+            "Motor de IA: llama-b1382-windows-rocm-gfx103X-x64.",
             "\n".join(registro.output),
         )
 
