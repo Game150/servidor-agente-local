@@ -5,7 +5,7 @@ from app.servicios.prompts import PERFILES_PROMPT
 
 CAMPOS_TEXTO = ("id", "nombre", "descripcion", "modelo")
 CAMPOS_PERMITIDOS = {
-    *CAMPOS_TEXTO, "system_prompt", "perfil_prompt", "parametros", "forzar_parametros", "motor"
+    *CAMPOS_TEXTO, "system_prompt", "perfil_prompt", "parametros", "forzar_parametros", "motor", "skills"
 }
 
 # Parámetros de muestreo por defecto. Cualquier otro parámetro que acepte
@@ -212,6 +212,10 @@ def _validar_agente(bruto, archivo: str) -> dict:
             "'perfil_prompt' debe ser uno de: " + ", ".join(sorted(PERFILES_PROMPT)),
         )
 
+    grupo_skills = bruto.get("skills", [])
+    if grupo_skills != [] and grupo_skills not in ("desarrollo", "trabajo"):
+        raise _fallo(archivo, "'skills' debe ser desarrollo, trabajo o []")
+
     parametros = _validar_parametros(bruto.get("parametros"), archivo)
     forzar_parametros = bruto.get("forzar_parametros", [])
     parametros_configurables = set(parametros) - {"forzar"}
@@ -232,6 +236,7 @@ def _validar_agente(bruto, archivo: str) -> dict:
         **{campo: bruto[campo] for campo in CAMPOS_TEXTO},
         "system_prompt": system_prompt,
         "perfil_prompt": perfil_prompt,
+        "skills": grupo_skills,
         "parametros": parametros,
         "forzar_parametros": forzar_parametros,
         "motor": _validar_motor(bruto.get("motor"), archivo),

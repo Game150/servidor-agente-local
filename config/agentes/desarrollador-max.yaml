@@ -1,11 +1,11 @@
-# Escala: max (9B); configuración de rendimiento para RX 6600 XT de 8 GiB.
+# Escala: max (8B); configuración de rendimiento para RX 6600 XT de 8 GiB.
 id: desarrollador-max
-nombre: Agente Desarrollador Max (DeepSeek-R1-0528-Qwen3-8B)
-descripcion: Asistente de desarrollo con DeepSeek-R1-0528-Qwen3-8B para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
+nombre: Agente Desarrollador Max (Qwen3-8B-UD-Q4_K_XL)
+descripcion: Asistente de desarrollo con Qwen3-8B-UD-Q4_K_XL para generar, corregir, analizar y revisar código, comprender proyectos y utilizar herramientas de desarrollo.
 
-modelo: DeepSeek-R1-0528-Qwen3-8B-Q4_K_M
-
+modelo: Qwen3-8B-UD-Q4_K_XL
 perfil_prompt: desarrollo
+skills: desarrollo
 
 system_prompt: |
   En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
@@ -17,6 +17,8 @@ parametros:
   forzar: false
   temperature: 0.6
   top_p: 0.95
+  top_k: 20
+  min_p: 0.0
   presence_penalty: 0.0
   repeat_penalty: 1.0
 
@@ -24,7 +26,7 @@ parametros:
 forzar_parametros: [reasoning_budget_tokens]
 
 motor:
-  ctx_size: 16384
+  ctx_size: 32768
   batch_size: 2048
   ubatch_size: 1024
   gpu_layers: "auto"

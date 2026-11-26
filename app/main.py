@@ -35,6 +35,11 @@ from app.nucleo.config import (
     INFERENCE_TIMEOUT_MINUTES,
     LLAMA_URL,
     LOG_DIR,
+    MAX_TOOL_CALLS,
+    SKILLS_READ_ONLY_ENABLED,
+    SKILLS_TOOL_FILTER_ENABLED,
+    TOOL_CALL_LIMIT_ENABLED,
+    TOOL_REPEAT_DETECTION_ENABLED,
     WEB_SEARCH_ENABLED,
 )
 from app.nucleo.registro import solicitud_id, solicitud_inicio
@@ -45,7 +50,7 @@ from app.servicios.motor_inferencia import MotorInferencia, motor
 from app.servicios.payload import _texto, construir_payload
 from app.servicios.registro_agentes import listar_agentes, obtener_agente
 from app.servicios.registro_modelos import listar_modelos
-from app.servicios.skills import NOMBRE_SKILL, elegir_skill, listar_skills, skills_del_agente
+from app.servicios.skills import elegir_skills, listar_skills
 
 coordinador = Coordinador(motor)
 motor_embeddings = MotorInferencia(
@@ -56,8 +61,7 @@ motor_embeddings = MotorInferencia(
 )
 logger = logging.getLogger("uvicorn.error")
 
-MAX_ITERACIONES_HERRAMIENTAS = 3
-MAX_LLAMADAS_HERRAMIENTAS = 3
+MAX_LLAMADAS_HERRAMIENTAS = 128
 MAX_CARACTERES_ARGUMENTOS = 2_000
 MAX_ARGUMENTOS_CODIGO = MAX_FRAGMENTO * 12 + 128
 
@@ -179,28 +183,6 @@ HERRAMIENTA_BUSQUEDA_WEB = {
                 }
             },
             "required": ["query"],
-            "additionalProperties": False,
-        },
-    },
-}
-
-HERRAMIENTA_SKILL = {
-    "type": "function",
-    "function": {
-        "name": "cargar_skill",
-        "description": (
-            "Carga las instrucciones de una skill local relevante usando su nombre exacto. "
-            "Una skill aporta instrucciones, pero no agrega herramientas ni permisos."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Nombre exacto de una skill listada en el mensaje.",
-                }
-            },
-            "required": ["name"],
             "additionalProperties": False,
         },
     },
@@ -578,6 +560,10 @@ def _error_motor(codigo: int, cuerpo: bytes) -> JSONResponse:
 def _agregar_herramienta_busqueda(
     payload: dict, skills: dict | None = None, codigo: bool = False
 ) -> None:
+    restringidas = bool(skills) and (
+        SKILLS_TOOL_FILTER_ENABLED
+        or (SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values()))
+    )
     herramientas = payload.get("tools", [])
     if herramientas is None:
         herramientas = []
@@ -591,9 +577,8 @@ def _agregar_herramienta_busqueda(
 
         funcion = herramienta.get("function")
 
-        if isinstance(funcion, dict) and (
+        if not restringidas and isinstance(funcion, dict) and (
             (WEB_SEARCH_ENABLED and funcion.get("name") == "buscar_en_web")
-            or (skills and funcion.get("name") == "cargar_skill")
             or (
                 codigo
                 and funcion.get("name") in ("buscar_codigo", "indexar_proyecto")
@@ -604,61 +589,92 @@ def _agregar_herramienta_busqueda(
                 detail=f"El nombre de herramienta {funcion['name']} esta reservado.",
             )
 
-    internas = [HERRAMIENTA_SKILL] if skills else []
+    internas = []
     if codigo:
         internas.append(HERRAMIENTA_BUSQUEDA_CODIGO)
         internas.append(HERRAMIENTA_INDEXAR_CODIGO)
     if WEB_SEARCH_ENABLED:
         internas.append(HERRAMIENTA_BUSQUEDA_WEB)
+    if restringidas:
+        permitidas = {nombre for skill in skills.values() for nombre in skill["herramientas"]}
+        if SKILLS_TOOL_FILTER_ENABLED:
+            internas = [herramienta for herramienta in internas if herramienta["function"]["name"] in permitidas]
+        # El servidor no puede verificar los efectos de funciones arbitrarias del cliente.
+        herramientas = []
+        if SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values()):
+            internas = [herramienta for herramienta in internas if herramienta["function"]["name"] != "indexar_proyecto"]
+        eleccion = payload.get("tool_choice")
+        nombre_forzado = eleccion.get("function", {}).get("name") if isinstance(eleccion, dict) and isinstance(
+            eleccion.get("function"), dict
+        ) else None
+        disponibles = {herramienta["function"]["name"] for herramienta in internas}
+        if (nombre_forzado and nombre_forzado not in disponibles) or (
+            eleccion == "required" and not disponibles
+        ):
+            raise HTTPException(status_code=400, detail="tool_choice exige una herramienta no permitida por las skills.")
     if herramientas or internas:
         payload["tools"] = [*herramientas, *internas]
     else:
         payload.pop("tools", None)
+        if skills:
+            payload.pop("tool_choice", None)
 
 
 def _registrar_catalogo_skills(aplicacion: FastAPI, skills: dict) -> None:
-    nombres = tuple(sorted(skills))
+    nombres = tuple(sorted(
+        f"{grupo}/{nombre}" for grupo, datos in skills.items() for nombre in datos["skills"]
+    ))
     if getattr(aplicacion.state, "catalogo_skills", None) != nombres:
         logger.info("Skills disponibles: %s", ", ".join(nombres) if nombres else "(ninguna)")
         aplicacion.state.catalogo_skills = nombres
 
 
-def _preparar_skills(payload: dict, agente_id: str | None = None) -> dict:
+def _preparar_skills(payload: dict, grupo: str | list | None = None) -> dict:
     seleccion = payload.pop("skills", [])
     if (
         not isinstance(seleccion, list)
-        or len(seleccion) > 3
+        or len(seleccion) > 2
         or any(not isinstance(nombre, str) or not nombre for nombre in seleccion)
         or len(set(seleccion)) != len(seleccion)
     ):
-        raise HTTPException(status_code=400, detail="skills debe ser una lista de hasta 3 nombres distintos.")
+        raise HTTPException(status_code=400, detail="skills debe ser una lista de hasta 2 nombres distintos.")
     try:
         catalogo = listar_skills()
     except ValueError as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
     _registrar_catalogo_skills(app, catalogo)
-    skills = skills_del_agente(catalogo, agente_id)
+    datos_grupo = catalogo.get(grupo, {}) if isinstance(grupo, str) else {}
+    skills = datos_grupo.get("skills", {})
+    disponibles = set()
+    if WEB_SEARCH_ENABLED:
+        disponibles.add("buscar_en_web")
+    if CODE_SEARCH_ENABLED:
+        disponibles.update(("buscar_codigo", "indexar_proyecto"))
     for nombre in seleccion:
-        if nombre not in catalogo:
-            raise HTTPException(status_code=400, detail=f"No existe la skill: {nombre}")
         if nombre not in skills:
             raise HTTPException(
                 status_code=400,
                 detail=f"La skill no está habilitada para el agente activo: {nombre}",
             )
-    for nombre in seleccion:
-        payload["messages"][0]["content"] += (
-            f"\n\nInstrucciones de la skill {nombre}:\n{skills[nombre]['content']}"
-        )
-        logger.info("Skill cargada: %s (seleccion explicita)", nombre)
-    if not seleccion:
-        nombre = elegir_skill(_texto_ultima_peticion(payload["messages"]), skills)
-        if nombre:
+        if not set(skills[nombre]["requiere"]).issubset(disponibles):
+            raise HTTPException(status_code=400, detail=f"Faltan herramientas requeridas por la skill: {nombre}")
+    texto = _texto_ultima_peticion(payload["messages"])
+    elegidas = [(nombre, 0) for nombre in seleccion] if seleccion else elegir_skills(
+        texto, skills, disponibles
+    )
+    activas = {nombre: dict(skills[nombre]) for nombre, _ in elegidas}
+    if "diseno-frontend" in activas and re.search(r"\b(?:audit|revis)", texto, re.IGNORECASE):
+        activas["diseno-frontend"]["modo"] = "lectura"
+    if activas:
+        payload["messages"][0]["content"] += "\n\n" + datos_grupo["base"]
+        for nombre, _ in elegidas:
             payload["messages"][0]["content"] += (
                 f"\n\nInstrucciones de la skill {nombre}:\n{skills[nombre]['content']}"
             )
-            logger.info("Skill cargada: %s (seleccion automatica)", nombre)
-    return skills
+    logger.info("Skills inyectadas: %s", ", ".join(
+        f"{nombre}={puntaje}" for nombre, puntaje in elegidas
+    ) or "(ninguna)")
+    return activas
 
 
 def _texto_ultima_peticion(mensajes: list) -> str:
@@ -680,45 +696,23 @@ def _texto_ultima_peticion(mensajes: list) -> str:
     return ""
 
 
-def _bloque_herramientas(
-    skills: dict, cargadas: frozenset = frozenset(), codigo: bool = False
-) -> str:
+def _bloque_herramientas(payload: dict) -> str:
     lineas = [
         "Herramientas disponibles para esta solicitud. Analiza la tarea y usa solo herramientas "
         "listadas, respetando sus nombres y esquemas; no supongas acceso a archivos, terminal o MCP "
         "si no aparece una herramienta que lo proporcione.",
     ]
-    if WEB_SEARCH_ENABLED:
-        lineas.append(f"- buscar_en_web: {HERRAMIENTA_BUSQUEDA_WEB['function']['description']}")
-    if codigo:
-        lineas.append(
-            "Para localizar codigo, usa buscar_codigo si esta disponible. indexar_proyecto "
-            "actualiza el indice solo cuando el usuario lo pide; si falta o esta desactualizado, "
-            "explicalo y pide autorizacion antes de indexar."
-        )
-        lineas.append(f"- buscar_codigo: {HERRAMIENTA_BUSQUEDA_CODIGO['function']['description']}")
-        lineas.append(f"- indexar_proyecto: {HERRAMIENTA_INDEXAR_CODIGO['function']['description']}")
-    if skills:
-        lineas.append(
-            "Una skill aporta instrucciones, no herramientas ni permisos. Si la tarea principal coincide claramente "
-            "con una descripción, llama cargar_skill antes de usar otras herramientas y sigue sus instrucciones. "
-            "Carga solo la mas pertinente; carga varias solo si son complementarias. Si ninguna coincide claramente, "
-            "no cargues una; ignora menciones de paso."
-        )
-        lineas.append(
-            "- cargar_skill: carga las instrucciones de una skill local pertinente. Usa solo un nombre exacto "
-            "de esta lista; no inventes skills ni busques en la web para descubrirlas:"
-        )
-        lineas += [
-            f"  - {nombre}: {skill['description']}"
-            + (" [YA CARGADA en las instrucciones del sistema; no la pidas]" if nombre in cargadas else "")
-            for nombre, skill in skills.items()
-        ]
+    for herramienta in payload.get("tools", []):
+        funcion = herramienta.get("function", {})
+        if isinstance(funcion, dict) and isinstance(funcion.get("name"), str):
+            lineas.append(f"- {funcion['name']}: {funcion.get('description', '')}")
+            if funcion["name"] == "indexar_proyecto":
+                lineas.append("Actualiza el índice solo cuando el usuario lo pide.")
     return "\n".join(lineas)
 
 
 def _inyectar_herramientas(payload: dict, skills: dict, codigo: bool = False) -> None:
-    if not WEB_SEARCH_ENABLED and not skills and not codigo:
+    if not payload.get("tools") or (not skills and not WEB_SEARCH_ENABLED and not codigo):
         return
     indices = [
         i for i, mensaje in enumerate(payload["messages"])
@@ -728,12 +722,7 @@ def _inyectar_herramientas(payload: dict, skills: dict, codigo: bool = False) ->
         return
     i = indices[-1]
     mensaje = payload["messages"][i]
-    sistema = payload["messages"][0].get("content") if isinstance(payload["messages"][0], dict) else None
-    cargadas = frozenset(
-        nombre for nombre in skills
-        if isinstance(sistema, str) and f"Instrucciones de la skill {nombre}:" in sistema
-    )
-    bloque = _bloque_herramientas(skills, cargadas, codigo)
+    bloque = _bloque_herramientas(payload)
     contenido = mensaje.get("content")
     if isinstance(contenido, list):
         nuevo = [{"type": "text", "text": bloque + "\n\nPregunta:"}, *contenido]
@@ -746,11 +735,14 @@ def _es_herramienta_interna(llamada: dict, skills: dict, codigo: bool = False) -
     funcion = llamada.get("function")
     return isinstance(funcion, dict) and (
         (WEB_SEARCH_ENABLED and funcion.get("name") == "buscar_en_web")
-        or (bool(skills) and funcion.get("name") == "cargar_skill")
         or (
             codigo
             and funcion.get("name") in ("buscar_codigo", "indexar_proyecto")
         )
+        or (bool(skills) and (
+            SKILLS_TOOL_FILTER_ENABLED
+            or (SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values()))
+        ))
     )
 
 def _usar_busqueda_codigo(payload: dict) -> bool:
@@ -795,8 +787,6 @@ def _argumentos_execute(nombre: str, texto: str) -> dict | None:
                     argumentos["limite"] = valores[1]
             elif nombre == "buscar_en_web" and len(valores) == 1:
                 argumentos = {"query": valores[0]}
-            elif nombre == "cargar_skill" and len(valores) == 1:
-                argumentos = {"name": valores[0]}
             elif nombre == "indexar_proyecto" and (
                 not valores or (len(valores) == 1 and type(valores[0]) is bool)
             ):
@@ -807,12 +797,6 @@ def _argumentos_execute(nombre: str, texto: str) -> dict | None:
         return None
 
     return argumentos if all(isinstance(clave, str) for clave in argumentos) else None
-
-
-def _clave_llamada_execute(llamada: dict) -> tuple[str, str]:
-    funcion = llamada["function"]
-    argumentos = json.loads(funcion["arguments"])
-    return funcion["name"], json.dumps(argumentos, ensure_ascii=False, sort_keys=True)
 
 
 def _parsear_bloque_execute(
@@ -838,8 +822,12 @@ def _parsear_bloque_execute(
             return None
 
         nombre, texto_argumentos = coincidencia.groups()
-        if nombre not in nombres_declarados or nombre not in (
-            "buscar_codigo", "indexar_proyecto", "buscar_en_web", "cargar_skill"
+        restringidas = bool(skills) and (
+            SKILLS_TOOL_FILTER_ENABLED
+            or (SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values()))
+        )
+        if nombre not in ("buscar_codigo", "indexar_proyecto", "buscar_en_web") or (
+            nombre not in nombres_declarados and not restringidas
         ):
             return None
         argumentos = _argumentos_execute(nombre, texto_argumentos)
@@ -862,10 +850,9 @@ def _parsear_bloque_execute(
         }
         if not _es_herramienta_interna(llamada, skills, codigo):
             return None
-        if not any(_clave_llamada_execute(anterior) == _clave_llamada_execute(llamada) for anterior in llamadas):
-            llamadas.append(llamada)
-            if len(llamadas) > MAX_LLAMADAS_HERRAMIENTAS:
-                return None
+        llamadas.append(llamada)
+        if len(llamadas) > MAX_LLAMADAS_HERRAMIENTAS:
+            return None
         posicion = coincidencia.end()
 
     return llamadas or None
@@ -879,18 +866,13 @@ def _extraer_bloques_execute(
         return contenido, []
 
     llamadas = []
-    claves = set()
     for bloque in bloques:
         extraidas = _parsear_bloque_execute(bloque.group(1), payload, skills, codigo)
         if not extraidas:
             return contenido, []
         for llamada in extraidas:
-            clave = _clave_llamada_execute(llamada)
-            if clave in claves:
-                continue
             if len(llamadas) >= MAX_LLAMADAS_HERRAMIENTAS:
                 return contenido, []
-            claves.add(clave)
             llamada["id"] = f"execute-{len(llamadas) + 1}"
             llamadas.append(llamada)
 
@@ -939,20 +921,13 @@ def _filtrar_execute_stream(fragmento: str, estado: dict) -> str:
         )
         if llamadas:
             existentes = estado.setdefault("execute_llamadas_candidatas", [])
-            claves = {_clave_llamada_execute(anterior) for anterior in existentes}
-            nuevas = [
-                llamada for llamada in llamadas
-                if _clave_llamada_execute(llamada) not in claves
-            ]
-            if len(existentes) + len(nuevas) <= MAX_LLAMADAS_HERRAMIENTAS:
-                for llamada in nuevas:
+            if len(existentes) + len(llamadas) <= MAX_LLAMADAS_HERRAMIENTAS:
+                for llamada in llamadas:
                     llamada["id"] = f"execute-{len(existentes) + 1}"
-                    claves.add(_clave_llamada_execute(llamada))
                     existentes.append(llamada)
-                if nuevas:
-                    estado.setdefault("execute_bloques_candidatos", []).append(
-                        "<execute>" + bloque + "</execute>"
-                    )
+                estado.setdefault("execute_bloques_candidatos", []).append(
+                    "<execute>" + bloque + "</execute>"
+                )
             else:
                 salida.append("<execute>" + bloque + "</execute>")
         else:
@@ -1002,30 +977,7 @@ async def _ejecutar_herramientas(
         elif funcion["name"] == "indexar_proyecto":
             identificador, argumento = _validar_llamada_indexar_codigo(llamada)
         else:
-            identificador = llamada.get("id")
-            argumentos = funcion.get("arguments")
-            if (
-                llamada.get("type") != "function"
-                or not isinstance(identificador, str)
-                or not identificador
-                or len(identificador) > 128
-                or not isinstance(argumentos, str)
-                or len(argumentos) > MAX_CARACTERES_ARGUMENTOS
-            ):
-                raise HTTPException(status_code=502, detail="La llamada a cargar_skill es invalida.")
-            try:
-                datos = json.loads(argumentos)
-            except json.JSONDecodeError as error:
-                raise HTTPException(status_code=502, detail="Los argumentos de cargar_skill no contienen JSON valido.") from error
-            if (
-                not isinstance(datos, dict)
-                or set(datos) != {"name"}
-                or not isinstance(datos["name"], str)
-                or len(datos["name"]) > 64
-                or not NOMBRE_SKILL.fullmatch(datos["name"])
-            ):
-                raise HTTPException(status_code=502, detail="La skill solicitada no existe o es invalida.")
-            argumento = datos["name"]
+            raise HTTPException(status_code=502, detail="El modelo devolvio una herramienta invalida.")
         if identificador in identificadores:
             raise HTTPException(status_code=502, detail="Identificador de herramienta duplicado.")
         identificadores.add(identificador)
@@ -1045,18 +997,152 @@ async def _ejecutar_herramientas(
             resultado = await _buscar_codigo_interno(argumento["consulta"], argumento["limite"])
         elif nombre == "indexar_proyecto":
             resultado = await _indexar_codigo_interno(argumento["reconstruir"])
-        elif argumento not in skills:
-            logger.warning("Skill solicitada no disponible en el catalogo local.")
-            resultado = (
-                "Error: la skill solicitada no esta disponible. "
-                "Nombres disponibles: " + ", ".join(skills) +
-                ". Usa solo nombres exactos del catalogo."
-            )
-        else:
-            resultado = skills[argumento]["content"]
-            logger.info("Skill cargada: %s (solicitada por el modelo)", argumento)
         mensajes.append({"role": "tool", "tool_call_id": identificador, "content": resultado})
     return mensajes
+
+
+class _ControlHerramientas:
+    def __init__(self, payload: dict, skills: dict):
+        self.payload = payload
+        self.skills = skills
+        self.total = 0
+        self.repeticiones = {}
+        self.cortado = False
+        if not (TOOL_CALL_LIMIT_ENABLED or TOOL_REPEAT_DETECTION_ENABLED):
+            return
+        mensajes = payload.get("messages", [])
+        inicio = -1
+        for indice, mensaje in enumerate(mensajes):
+            if isinstance(mensaje, dict) and mensaje.get("role") == "user" and _texto_ultima_peticion([mensaje]):
+                inicio = indice
+        for mensaje in mensajes[inicio + 1:]:
+            if not isinstance(mensaje, dict) or mensaje.get("role") != "assistant":
+                continue
+            llamadas = mensaje.get("tool_calls", [])
+            if not isinstance(llamadas, list):
+                raise HTTPException(status_code=400, detail="Historial de herramientas inválido.")
+            for llamada in llamadas:
+                clave = self._clave(llamada, 400)
+                self.total += 1
+                self.repeticiones[clave] = self.repeticiones.get(clave, 0) + 1
+        if TOOL_CALL_LIMIT_ENABLED and self.total >= MAX_TOOL_CALLS:
+            self._cerrar("Límite de llamadas alcanzado; responde con lo que tienes.")
+        elif TOOL_REPEAT_DETECTION_ENABLED and any(n >= 3 for n in self.repeticiones.values()):
+            self._cerrar("Llamada repetida por tercera vez; responde con lo que tienes.")
+
+    @staticmethod
+    def _clave(llamada, codigo: int) -> tuple[str, str]:
+        funcion = llamada.get("function") if isinstance(llamada, dict) else None
+        if (
+            not isinstance(funcion, dict) or not isinstance(funcion.get("name"), str)
+            or not isinstance(funcion.get("arguments"), str)
+            or len(funcion["arguments"]) > MAX_ARGUMENTOS_CODIGO
+        ):
+            raise HTTPException(status_code=codigo, detail="Llamada de herramienta inválida.")
+        try:
+            argumentos = json.loads(funcion["arguments"])
+        except json.JSONDecodeError as error:
+            raise HTTPException(status_code=codigo, detail="Argumentos de herramienta inválidos.") from error
+        if not isinstance(argumentos, dict):
+            raise HTTPException(status_code=codigo, detail="Los argumentos deben ser un objeto JSON.")
+        return funcion["name"], json.dumps(argumentos, sort_keys=True, ensure_ascii=False)
+
+    def _cerrar(self, aviso: str) -> None:
+        self.cortado = True
+        self.payload.pop("tools", None)
+        self.payload.pop("tool_choice", None)
+        mensajes = self.payload.get("messages")
+        if isinstance(mensajes, list):
+            if mensajes and isinstance(mensajes[0], dict) and mensajes[0].get("role") == "system":
+                mensajes[0]["content"] += "\n\n" + aviso
+            else:
+                mensajes.insert(0, {"role": "system", "content": aviso})
+
+    def interceptar_externas(self, llamadas: list, codigo: bool) -> bool:
+        if not (TOOL_CALL_LIMIT_ENABLED or TOOL_REPEAT_DETECTION_ENABLED):
+            return False
+        externas = [
+            llamada for llamada in llamadas
+            if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, self.skills, codigo))
+        ]
+        if not externas:
+            return False
+        repetidas = dict(self.repeticiones)
+        for indice, llamada in enumerate(externas, 1):
+            clave = self._clave(llamada, 502)
+            repetidas[clave] = repetidas.get(clave, 0) + 1
+            if (TOOL_REPEAT_DETECTION_ENABLED and repetidas[clave] >= 2) or (
+                TOOL_CALL_LIMIT_ENABLED and self.total + indice > MAX_TOOL_CALLS
+            ):
+                return True
+        return False
+
+    async def ejecutar(self, cliente, llamadas: list, codigo: bool) -> list:
+        if self.cortado:
+            raise HTTPException(status_code=502, detail="El modelo solicitó herramientas después del límite.")
+        validadas = []
+        identificadores = set()
+        for llamada in llamadas:
+            if not isinstance(llamada, dict) or llamada.get("type") != "function":
+                raise HTTPException(status_code=502, detail="El modelo devolvió una herramienta inválida.")
+            identificador = llamada.get("id")
+            funcion = llamada.get("function")
+            if (
+                not isinstance(identificador, str) or not identificador or len(identificador) > 128
+                or identificador in identificadores or not isinstance(funcion, dict)
+                or not isinstance(funcion.get("name"), str)
+                or not isinstance(funcion.get("arguments"), str)
+                or len(funcion["arguments"]) > MAX_ARGUMENTOS_CODIGO
+            ):
+                raise HTTPException(status_code=502, detail="El modelo devolvió una llamada inválida.")
+            identificadores.add(identificador)
+            clave = self._clave(llamada, 502)
+            nombre = funcion["name"]
+            if nombre == "buscar_en_web":
+                _validar_llamadas_busqueda([llamada])
+            elif nombre == "buscar_codigo":
+                _validar_llamada_codigo(llamada)
+            elif nombre == "indexar_proyecto":
+                _validar_llamada_indexar_codigo(llamada)
+            validadas.append((llamada, identificador, nombre, clave))
+        mensajes = []
+        for llamada, identificador, nombre, clave in validadas:
+            self.total += 1
+            self.repeticiones[clave] = self.repeticiones.get(clave, 0) + 1
+            cantidad = self.repeticiones[clave]
+            declaradas = {
+                herramienta["function"]["name"] for herramienta in self.payload.get("tools", [])
+                if isinstance(herramienta, dict) and isinstance(herramienta.get("function"), dict)
+                and isinstance(herramienta["function"].get("name"), str)
+            }
+            lectura = self.skills and SKILLS_READ_ONLY_ENABLED and any(
+                skill["modo"] == "lectura" for skill in self.skills.values()
+            )
+            if self.cortado or (TOOL_CALL_LIMIT_ENABLED and self.total > MAX_TOOL_CALLS):
+                resultado = "Límite de llamadas alcanzado; responde con lo que tienes."
+                self.cortado = True
+            elif TOOL_REPEAT_DETECTION_ENABLED and cantidad >= 3:
+                resultado = "Llamada repetida por tercera vez; responde con lo que tienes."
+                self.cortado = True
+            elif TOOL_REPEAT_DETECTION_ENABLED and cantidad == 2:
+                resultado = "Ya hiciste esta llamada, cambia de método."
+            elif lectura and nombre not in ("buscar_en_web", "buscar_codigo"):
+                resultado = "Error: herramienta bloqueada en modo lectura."
+            elif self.skills and (SKILLS_TOOL_FILTER_ENABLED or lectura) and nombre not in declaradas:
+                resultado = "Error: herramienta no permitida para las skills activas."
+            elif not _es_herramienta_interna(llamada, self.skills, codigo):
+                resultado = "No ejecutada: otra llamada del lote fue bloqueada; vuelve a solicitarla."
+            else:
+                resultado = (await _ejecutar_herramientas(cliente, [llamada], self.skills, codigo))[0]["content"]
+            if TOOL_CALL_LIMIT_ENABLED and self.total >= MAX_TOOL_CALLS:
+                if not self.cortado:
+                    resultado += "\nLímite de llamadas alcanzado; responde con lo que tienes."
+                self.cortado = True
+            mensajes.append({"role": "tool", "tool_call_id": identificador, "content": resultado})
+        if self.cortado:
+            self.payload.pop("tools", None)
+            self.payload.pop("tool_choice", None)
+        return mensajes
 
 
 def _validar_llamada_codigo(llamada: dict) -> tuple[str, dict]:
@@ -1243,11 +1329,13 @@ async def _completar_sin_stream(
     skills: dict | None = None,
     contexto: int | None = None,
     busqueda_codigo: bool = False,
+    control: _ControlHerramientas | None = None,
 ) -> Response:
     skills = skills or {}
-    total_llamadas = 0
+    control = control or _ControlHerramientas(payload, skills)
+    iteracion = 0
 
-    for iteracion in range(MAX_ITERACIONES_HERRAMIENTAS + 1):
+    while True:
         respuesta = None
 
         try:
@@ -1337,6 +1425,8 @@ async def _completar_sin_stream(
 
         if not isinstance(tool_calls, list):
             raise HTTPException(status_code=502, detail="El modelo devolvio tool_calls invalidos.")
+        if control.cortado:
+            raise HTTPException(status_code=502, detail="El modelo solicitó herramientas después del límite.")
 
         if elecciones[0].get("finish_reason") in ("length", "content_filter"):
             propias = [
@@ -1354,12 +1444,13 @@ async def _completar_sin_stream(
                 media_type="application/json; charset=utf-8",
             )
 
-        if any(
+        hay_externas = any(
             not isinstance(llamada, dict)
             or llamada.get("type") != "function"
             or not _es_herramienta_interna(llamada, skills, busqueda_codigo)
             for llamada in tool_calls
-        ):
+        )
+        if hay_externas and not control.interceptar_externas(tool_calls, busqueda_codigo):
             _registrar_consumo(datos, contexto, elecciones[0].get("finish_reason"))
             # Mezcla de herramientas del cliente e internas: el cliente solo recibe las suyas.
             propias = [
@@ -1378,30 +1469,16 @@ async def _completar_sin_stream(
                 media_type="application/json; charset=utf-8",
             )
 
-        if iteracion == MAX_ITERACIONES_HERRAMIENTAS:
-            raise HTTPException(
-                status_code=502,
-                detail="El modelo supero el limite de iteraciones de herramientas.",
-            )
-
-        if total_llamadas + len(tool_calls) > MAX_LLAMADAS_HERRAMIENTAS:
-            raise HTTPException(
-                status_code=502,
-                detail="El modelo supero el limite de llamadas de herramientas por solicitud.",
-            )
-
         inicio_herramientas = time.monotonic()
-        mensajes_herramienta = await _ejecutar_herramientas(cliente, tool_calls, skills, busqueda_codigo)
+        mensajes_herramienta = await control.ejecutar(cliente, tool_calls, busqueda_codigo)
         logger.info(
-            "Herramientas %d/%d: %s (%.1f s)",
-            iteracion + 1, MAX_ITERACIONES_HERRAMIENTAS, _nombres_herramientas(tool_calls),
+            "Herramientas, vuelta %d: %s (%.1f s)",
+            iteracion + 1, _nombres_herramientas(tool_calls),
             time.monotonic() - inicio_herramientas,
         )
         payload["messages"].append(mensaje)
         payload["messages"].extend(mensajes_herramienta)
-        total_llamadas += len(tool_calls)
-
-    raise HTTPException(status_code=502, detail="El modelo no completo la solicitud.")
+        iteracion += 1
 
 
 def _codificar_evento_sse(datos: dict | str) -> bytes:
@@ -1596,6 +1673,9 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
 
     if estado["llamada_invalida"] or estado.get("finalizacion_invalida"):
         return
+    if estado.get("herramientas_cortadas") and llamadas:
+        estado["llamada_invalida"] = True
+        return
 
     llamadas_execute = estado.get("llamadas_execute_finales")
     if llamadas_execute:
@@ -1604,6 +1684,12 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
 
     if estado.get("motivo") == "tool_calls" and not llamadas:
         estado["llamada_invalida"] = True
+        return
+
+    if estado.get("motivo") == "tool_calls" and llamadas and estado["control"].interceptar_externas(
+        llamadas, estado.get("codigo", False)
+    ):
+        estado["llamadas_internas"] = llamadas
         return
 
     if estado.get("motivo") == "tool_calls" and llamadas and all(
@@ -1858,13 +1944,15 @@ async def _completar_con_stream(
     skills: dict | None = None,
     contexto: int | None = None,
     busqueda_codigo: bool = False,
+    control: _ControlHerramientas | None = None,
 ):
     skills = skills or {}
-    total_llamadas = 0
+    control = control or _ControlHerramientas(payload, skills)
+    iteracion = 0
     opciones_stream = payload.get("stream_options")
     incluir_uso = isinstance(opciones_stream, dict) and opciones_stream.get("include_usage") is True
 
-    for iteracion in range(MAX_ITERACIONES_HERRAMIENTAS + 1):
+    while True:
         estado = {
             "llamadas": {},
             "eventos_retenidos": [],
@@ -1879,6 +1967,8 @@ async def _completar_con_stream(
             "execute_bloque": "",
             "skills": skills,
             "codigo": busqueda_codigo,
+            "control": control,
+            "herramientas_cortadas": control.cortado,
             "contexto": contexto,
             "admite_aviso": _admite_aviso(payload),
             "contenido_emitido": False,
@@ -1894,6 +1984,9 @@ async def _completar_con_stream(
             return
         except httpx.RequestError:
             yield _error_sse(503, "Se interrumpio la conexion con el motor de inferencia.")
+            return
+        except HTTPException as error:
+            yield _error_sse(error.status_code, str(error.detail))
             return
         finally:
             await respuesta.aclose()
@@ -1918,23 +2011,12 @@ async def _completar_con_stream(
             _registrar_consumo(estado.get("metricas", {}), contexto, estado.get("motivo"))
             return
 
-        if iteracion == MAX_ITERACIONES_HERRAMIENTAS:
-            yield _error_sse(
-                502,
-                "El modelo supero el limite de iteraciones de herramientas.",
-            )
-            return
-
-        if total_llamadas + len(llamadas) > MAX_LLAMADAS_HERRAMIENTAS:
-            yield _error_sse(502, "El modelo supero el limite de llamadas de herramientas por solicitud.")
-            return
-
         try:
             inicio_herramientas = time.monotonic()
-            mensajes_herramienta = await _ejecutar_herramientas(cliente, llamadas, skills, busqueda_codigo)
+            mensajes_herramienta = await control.ejecutar(cliente, llamadas, busqueda_codigo)
             logger.info(
-                "Vuelta %d/%d: herramientas internas [%s] (%.1f s)",
-                iteracion + 1, MAX_ITERACIONES_HERRAMIENTAS, _nombres_herramientas(llamadas),
+                "Vuelta %d: herramientas internas [%s] (%.1f s)",
+                iteracion + 1, _nombres_herramientas(llamadas),
                 time.monotonic() - inicio_herramientas,
             )
         except HTTPException as error:
@@ -1948,7 +2030,7 @@ async def _completar_con_stream(
         })
         payload["messages"].append(mensaje_asistente)
         payload["messages"].extend(mensajes_herramienta)
-        total_llamadas += len(llamadas)
+        iteracion += 1
 
         try:
             peticion = cliente.build_request(
@@ -2022,14 +2104,19 @@ async def completar_chat(request: Request, solicitud: dict):
         agente.get("id"), agente.get("modelo"), bool(solicitud.get("stream", False)), len(mensajes),
     )
     payload = construir_payload(agente, solicitud)
-    skills = _preparar_skills(payload, agente.get("id"))
-    codigo = _usar_busqueda_codigo(payload)
+    skills = _preparar_skills(payload, agente.get("skills"))
+    codigo = CODE_SEARCH_ENABLED if skills and (
+        SKILLS_TOOL_FILTER_ENABLED or (
+            SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values())
+        )
+    ) else _usar_busqueda_codigo(payload)
     _agregar_herramienta_busqueda(payload, skills, codigo)
     if type(payload.get("n")) is int and payload["n"] > 1 and payload.get("tools"):
         raise HTTPException(
             status_code=400,
             detail="No se admiten multiples respuestas (n > 1) cuando hay herramientas habilitadas.",
         )
+    control = _ControlHerramientas(payload, skills)
     _inyectar_herramientas(payload, skills, codigo)
     contexto = _contexto_por_slot(agente)
 
@@ -2041,7 +2128,7 @@ async def completar_chat(request: Request, solicitud: dict):
 
     if not solicitud.get("stream", False):
         try:
-            return await _completar_sin_stream(cliente, payload, skills, contexto, codigo)
+            return await _completar_sin_stream(cliente, payload, skills, contexto, codigo, control)
         finally:
             await coordinador.liberar()
 
@@ -2091,6 +2178,7 @@ async def completar_chat(request: Request, solicitud: dict):
                     skills,
                     contexto,
                     codigo,
+                    control,
                 ):
                     yield fragmento
             finally:

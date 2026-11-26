@@ -1,0 +1,50 @@
+# Rol: trabajo. Escala: 9B; perfil general, no recomendado para desarrollo.
+id: trabajo-deepseek-v4-pro
+nombre: Agente de Trabajo DeepSeek V4 Pro 9B
+descripcion: Asistente general para redacción, investigación, organización, documentos y consultas sin especialización en programación.
+
+modelo: DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_S
+
+perfil_prompt: trabajo
+skills: trabajo
+
+system_prompt: |
+  Prioriza respuestas útiles, claras y verificables. En consultas de programación, limita tu
+  participación a explicación general y señala que el agente de desarrollo es más adecuado
+  para cambios o revisiones de código.
+
+parametros:
+  max_tokens: 8192
+  reasoning_budget_tokens: 512
+  forzar: false
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+  min_p: 0.0
+  presence_penalty: 1.5
+  repeat_penalty: 1.0
+
+forzar_parametros: [reasoning_budget_tokens]
+
+motor:
+  ctx_size: 32768
+  batch_size: 1024
+  ubatch_size: 512
+  gpu_layers: "auto"
+  parallel: 1
+  cache_type_k: q4_0
+  cache_type_v: q4_0
+  flash_attn: "on"
+  threads: 6
+  extra_args:
+    - "--threads-batch"
+    - "8"
+    - "--load-mode"
+    - "dio"
+    - "--fit"
+    - "on"
+    - "--fit-target"
+    - "768"
+    - "--jinja"
+    - "--no-webui"
+  ngram_mod: false

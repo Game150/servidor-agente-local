@@ -10,6 +10,7 @@ descripcion: Asistente de desarrollo agéntico con Qwen 3.5 4B.
 modelo: qwen3.5-4b-Q4_K_M
 
 perfil_prompt: desarrollo
+skills: desarrollo
 
 system_prompt: |
   En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se

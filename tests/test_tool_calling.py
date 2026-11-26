@@ -235,7 +235,8 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
         buscar.assert_awaited_once_with("dispatch", 5)
         self.assertEqual(len(peticiones), 2)
-        self.assertEqual(peticiones[1]["messages"][-2]["tool_calls"][0]["function"]["name"], "buscar_codigo")
+        self.assertEqual(peticiones[1]["messages"][-3]["tool_calls"][0]["function"]["name"], "buscar_codigo")
+        self.assertIn("cambia de método", peticiones[1]["messages"][-1]["content"])
         self.assertEqual(json.loads(respuesta.body)["choices"][0]["message"]["content"], "Encontré los archivos.")
 
     def test_execute_textual_no_ejecuta_herramientas_ajenas_a_la_api(self):
@@ -246,24 +247,6 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(limpio, contenido)
         self.assertEqual(llamadas, [])
-
-    def test_execute_textual_admite_cargar_skill_listada(self):
-        skills = {"documentacion": {"content": "Instrucciones de documentación."}}
-        payload = {"tools": [main.HERRAMIENTA_SKILL]}
-
-        limpio, llamadas = main._extraer_bloques_execute(
-            '<execute>cargar_skill("documentacion");</execute>',
-            payload,
-            skills,
-            False,
-        )
-
-        self.assertEqual(limpio, "")
-        self.assertEqual(llamadas[0]["function"]["name"], "cargar_skill")
-        self.assertEqual(
-            json.loads(llamadas[0]["function"]["arguments"]),
-            {"name": "documentacion"},
-        )
 
     async def test_execute_textual_indexa_con_la_herramienta_interna(self):
         peticiones = []
@@ -590,13 +573,12 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["messages"][0]["content"], "Hola")
 
     def test_busqueda_desactivada_conserva_skills(self):
-        catalogo = {"ejemplo": {"description": "Instrucciones de ejemplo", "content": "Contenido"}}
+        catalogo = {"ejemplo": {"modo": "lectura", "herramientas": []}}
         payload = {"messages": [{"role": "user", "content": "Hola"}]}
         with patch("app.main.WEB_SEARCH_ENABLED", False):
             main._agregar_herramienta_busqueda(payload, catalogo)
             main._inyectar_herramientas(payload, catalogo)
-        self.assertEqual([tool["function"]["name"] for tool in payload["tools"]], ["cargar_skill"])
-        self.assertIn("ejemplo", payload["messages"][0]["content"])
+        self.assertNotIn("tools", payload)
         self.assertNotIn("buscar_en_web", payload["messages"][0]["content"])
 
     async def test_timeout_sin_stream_es_error_504(self):
@@ -722,7 +704,7 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
                     await main._completar_sin_stream(cliente, payload)
 
         self.assertEqual(error.exception.status_code, 502)
-        self.assertEqual(buscar.await_count, main.MAX_LLAMADAS_HERRAMIENTAS)
+        self.assertEqual(buscar.await_count, 1)
 
     async def test_streaming_ejecuta_tool_call_fragmentada_y_transmite_respuesta_final(self):
         peticiones = []

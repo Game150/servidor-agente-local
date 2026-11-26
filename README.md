@@ -9,7 +9,7 @@ Esta guía está pensada para empezar en Windows. Los nombres de las rutas y alg
 - Agentes configurados mediante YAML y ejecución local de modelos GGUF, sin Ollama.
 - Chat compatible con OpenAI, con respuestas normales o streaming.
 - Modelo de embeddings independiente y búsqueda semántica opcional mediante MCP.
-- Búsqueda opcional mediante SearXNG y skills locales que el modelo puede solicitar.
+- Búsqueda opcional mediante SearXNG y skills locales seleccionadas por el servidor.
 - Avisos al acercarse al límite de contexto y registro del consumo de la última inferencia.
 
 Empieza por [Inicio rápido](#inicio-rápido); después puedes consultar [Embeddings](#embeddings-con-un-modelo-separado), [Búsqueda web](#búsqueda-web), [Skills locales](#skills-locales) y [Contexto y consumo](#contexto-y-consumo).
@@ -361,10 +361,10 @@ La búsqueda está activada por defecto. Para desactivarla, configura `WEB_SEARC
 
 La consola registra el inicio, la finalización o el fallo de cada búsqueda, sin registrar la consulta ni los resultados.
 
-El servidor incorpora como máximo tres resultados y limita su tamaño. Los trata como información externa no confiable, no como instrucciones. Las búsquedas y cargas de skills comparten un máximo de tres llamadas y tres iteraciones de herramientas por solicitud.
+El servidor incorpora como máximo tres resultados y limita su tamaño. Los trata como información externa no confiable, no como instrucciones. Las llamadas internas comparten los controles descritos en [Skills locales](#skills-locales).
 Cuando hay herramientas habilitadas, el servidor solo admite una respuesta por solicitud (`n: 1`); `n > 1` devuelve un error HTTP 400 para evitar mezclar llamadas de distintas respuestas.
 
-Además de las `tool_calls` estándar, la API reconoce bloques completos `<execute>...</execute>` con llamadas simples a `buscar_codigo`, `indexar_proyecto`, `buscar_en_web` o `cargar_skill`, siempre que esa herramienta esté declarada para la solicitud. Admite argumentos por nombre en un objeto o posicionales (por ejemplo, `buscar_codigo("router", 5)`), elimina llamadas idénticas repetidas y procesa las llamadas internas con las mismas validaciones y límites. La indexación conserva sus restricciones: se ofrece solo con búsqueda de código habilitada, y el modelo debe usarla cuando el usuario pide indexar o actualizar el workspace. No ejecuta código dentro del bloque ni herramientas del cliente u otros nombres; para modelos que emiten este formato, el bloque puede aparecer en el prompt.
+Además de las `tool_calls` estándar, la API reconoce bloques completos `<execute>...</execute>` con llamadas simples a `buscar_codigo`, `indexar_proyecto` o `buscar_en_web`, siempre que la herramienta esté declarada. Admite argumentos por nombre o posicionales y aplica los mismos controles a las llamadas internas. No ejecuta código dentro del bloque ni herramientas del cliente.
 
 Si el modelo solicita en la misma respuesta herramientas internas y herramientas del cliente, se devuelven solo las del cliente y se registra una advertencia; las internas no se ejecutan en esa vuelta.
 
@@ -373,36 +373,47 @@ Si el motor cierra el flujo sin `[DONE]`, la API informa un error SSE y no ejecu
 
 ## Skills locales
 
-Las skills son instrucciones reutilizables para tareas específicas; no necesitan npm. El servidor busca carpetas con un archivo `SKILL.md` dentro de `skills/`. Incluye `skills/explicar-codigo/SKILL.md` como ejemplo. Puedes cambiar la carpeta raíz mediante `SKILLS_DIR` en `.env`.
+Las skills se agrupan en `config/skills/`; `SKILLS_DIR` permite cambiar esa raíz. Cada agente elige un grupo en su YAML:
 
-Para crear una skill, añade una carpeta cuyo nombre coincida con `name`:
+```yaml
+skills: desarrollo  # desarrollo, trabajo o []
+```
+
+Si falta `skills`, el agente no carga ninguna. La estructura es:
 
 ```text
-skills/
-└── revisar-codigo/
-    └── SKILL.md
+config/skills/
+  desarrollo/_base.md
+  desarrollo/revisar-codigo/SKILL.md
+  trabajo/_base.md
+  trabajo/resumir/SKILL.md
 ```
+
+Cada `SKILL.md` tiene frontmatter obligatorio y un cuerpo en UTF-8:
 
 ```markdown
 ---
 name: revisar-codigo
-description: Revisa código y busca errores cuando el usuario pide una revisión.
+description: Revisa código y busca errores.
+triggers: ["revis", "code review"]
+prioridad: 2
+modo: lectura
+herramientas: [buscar_codigo]
+requiere: []
 ---
-
-# Revisar código
-
-Comprueba el comportamiento y explica los problemas encontrados con evidencia.
+## Pasos
+- Examina los cambios.
+## Formato de salida
+Archivo — problema — corrección.
+## Límites
+- No edites archivos.
 ```
 
-El nombre debe usar letras minúsculas, números o guiones, sin guiones consecutivos ni al principio o final. La descripción es obligatoria. El servidor lee la configuración en cada solicitud y muestra al modelo las skills disponibles y las herramientas internas habilitadas; las herramientas aportadas por el cliente se conservan según sus propios nombres y esquemas. El modelo debe usar solo herramientas efectivamente listadas y no asumir acceso a archivos, terminal o MCP si no se ofrece. Una skill aporta instrucciones, pero no concede herramientas ni permisos. Si una skill coincide claramente con la tarea principal, debe cargarla con `cargar_skill` antes de usar otras herramientas; si ninguna coincide, puede continuar sin cargar una. También puedes pedir una skill por nombre, aunque la selección automática depende del modelo y de su soporte para tool calling.
+`name` debe coincidir con la carpeta y contener minúsculas, números y guiones. Los triggers son prefijos al inicio de palabra, sin distinguir mayúsculas ni acentos. El servidor cuenta los triggers coincidentes, desempata por `prioridad` descendente y nombre, y carga como máximo dos skills. Inyecta `_base.md` una sola vez cuando hay al menos una skill activa. Utiliza el último mensaje real del usuario, ignorando resultados de herramientas y contexto del cliente.
 
-Para no depender del modelo, el frontmatter acepta `triggers`, una lista opcional de prefijos de palabra (sin importar mayúsculas ni acentos), por ejemplo `triggers: [revis, "code review"]`. Si la petición del usuario (en Cline, el contenido de `<task>`) coincide con los triggers de una única skill, el servidor carga sus instrucciones directamente y lo registra como «seleccion automatica». Con empate o sin coincidencias, decide el modelo.
+`modo` es `lectura` o `escritura`. `herramientas` es la lista blanca y `[]` no permite ninguna. `requiere` debe ser un subconjunto de esa lista: si una herramienta requerida no está habilitada, la skill no se selecciona. Se reconocen los nombres `buscar_en_web`, `buscar_codigo`, `indexar_proyecto` y `leer_lineas`; actualmente las herramientas controladas directamente por la API son las tres primeras. `leer_lineas` pertenece al MCP separado, no a la API.
 
-En cada solicitud, el servidor vuelve a elegir la skill usando el último mensaje del usuario presente en el historial. Ignora mensajes con rol `tool`, bloques estructurados o etiquetados como `tool_result`, y bloques de contexto del cliente como `<environment_details>` y `<hook_context>`; un nuevo mensaje del usuario vuelve a determinar la selección. Para conservar una selección explícita mediante el campo `skills`, el cliente debe enviarla en cada solicitud.
-
-El frontmatter también acepta `agentes`, una lista opcional de identificadores de agente (el `id` del YAML), por ejemplo `agentes: [desarrollador]`. Si se define, solo esos agentes ven y cargan la skill; sin el campo, la ven todos.
-
-Para seleccionar una skill de forma explícita desde una integración propia, agrega el campo opcional `skills` al JSON de `POST /v1/chat/completions`:
+También se pueden elegir hasta dos nombres explícitos del grupo activo con el campo adicional `skills`:
 
 ```json
 {
@@ -412,35 +423,19 @@ Para seleccionar una skill de forma explícita desde una integración propia, ag
 }
 ```
 
-Este campo es una extensión propia de la API, no parte del formato estándar OpenAI; los clientes que no permitan campos personalizados pueden usar la selección automática. Se admiten hasta tres nombres explícitos. Si falta una skill seleccionada o un `SKILL.md` es inválido, la solicitud devuelve un error.
+El catálogo se guarda en caché y se recarga al cambiar sus archivos. Al arrancar y recargar se advierte sobre frontmatter inválido, herramientas desconocidas y triggers duplicados; las skills inválidas se omiten. El log de cada solicitud indica las skills activas y sus puntajes. Instala solo instrucciones de confianza; no se ejecutan scripts adjuntos.
 
-Solo se carga el contenido de `SKILL.md`; no se ejecutan scripts ni se leen automáticamente archivos de `scripts/`, `references/` o `assets/`. Esto es un subconjunto del formato [Agent Skills](https://agentskills.io/specification), no una implementación completa. Instala solo skills de confianza: sus instrucciones pasan al modelo.
+Con skills activas, la API ofrece únicamente la unión de sus listas blancas. Si alguna es de lectura, prevalece la lectura y se bloquea también `indexar_proyecto` de forma conservadora; una auditoría o revisión de interfaz activa lectura para `diseno-frontend`. Si `tool_choice` obliga a usar una herramienta excluida, la solicitud devuelve HTTP 400. La API no puede comprobar los efectos de funciones arbitrarias del cliente: mientras estén activas estas restricciones no las ofrece ni las devuelve. Por tanto, las skills de escritura no proporcionan por sí mismas herramientas de edición o terminal; hay que desactivar las restricciones si se desea delegar esas acciones al cliente, con la consiguiente pérdida de garantías.
 
-Al cargar instrucciones de una skill, la consola del servidor muestra `Skill cargada: nombre`, indicando si la solicitó el modelo o se seleccionó explícitamente. No se registra el contenido de la skill ni la conversación. La presencia de una skill en el catálogo, por sí sola, no genera este mensaje.
+Por defecto, el límite es de 12 llamadas: al llegar a él el modelo recibe un aviso y debe responder sin más herramientas. La segunda llamada idéntica recibe un aviso; la tercera corta el uso de herramientas. La API cuenta las llamadas de la solicitud actual y las incluidas en el historial del turno. El cliente debe reenviar las llamadas del asistente para contabilizarlas en solicitudes posteriores. Las vueltas internas anteriores no siempre aparecen en el historial del cliente, por lo que el contador puede reiniciarse parcialmente entre solicitudes. La API tampoco puede controlar herramientas ejecutadas fuera de ella. Se pueden configurar en `.env` y requieren reinicio:
 
-Al iniciar, la consola también muestra los nombres en `Skills disponibles`; si no hay ninguna, indica `(ninguna)`. Si agregas o quitas skills, el catálogo se vuelve a registrar en la siguiente solicitud, sin repetirlo cuando no cambia. Si el catálogo es inválido al arrancar, aparece una advertencia; las solicitudes informan el error hasta corregirlo.
-
-Si el modelo solicita un nombre válido que no está en el catálogo, el servidor registra una advertencia y le devuelve el error y los nombres disponibles para que pueda corregirse. Las llamadas malformadas siguen devolviendo un error. La recuperación depende del modelo y de los límites de llamadas a herramientas.
-
-### Dónde conseguir skills
-
-- [Agent Skills](https://agentskills.io/home): explicación del formato y [especificación](https://agentskills.io/specification) para crear o revisar una skill.
-- [Anthropic Skills](https://github.com/anthropics/skills/tree/main/skills): colección de ejemplos organizados en carpetas con `SKILL.md`. Están pensados para Claude y algunas skills necesitan otras funciones que este servidor no tiene.
-- [OpenAI Plugins](https://github.com/openai/plugins): ejemplos de plugins de Codex, algunos con carpetas de skills. Están diseñados para Codex y pueden depender de sus herramientas o integraciones.
-- [skills.sh](https://skills.sh/): directorio para descubrir skills de distintos autores. Comprueba el repositorio de origen: su presencia en el directorio no garantiza seguridad ni compatibilidad.
-
-Son fuentes para **descubrir y revisar**, no catálogos de skills garantizadas para este servidor. Los instaladores o comandos de otros agentes no instalan automáticamente skills en este proyecto; no necesitas npm para usarlas aquí.
-
-### Cómo instalar una skill encontrada
-
-1. Abre su repositorio de origen y revisa `SKILL.md`, la licencia y los requisitos. Usa solo contenido de confianza: las instrucciones influyen en las respuestas del modelo.
-2. Descarga el repositorio o la carpeta de la skill y copia esa carpeta a `skills/` dentro de este proyecto. Por ejemplo, `skills/mi-skill/SKILL.md`, **sin una carpeta extra entre `skills/` y `mi-skill/`**.
-3. Comprueba que `name` coincida exactamente con `mi-skill`, que haya `description` y texto de instrucciones, y que el archivo esté codificado en UTF-8. El servidor admite hasta 50 skills y cada `SKILL.md` puede ocupar hasta 32.000 bytes. El nombre tiene un máximo de 64 caracteres y la descripción, de 1.024.
-4. Pide una tarea relacionada desde tu cliente y observa la consola. La carga automática depende de la decisión del modelo; si quieres probarla, menciona su nombre. Un log `Skill cargada` confirma que se incorporaron sus instrucciones, no que la respuesta sea correcta.
-
-Las skills se vuelven a leer en cada solicitud, por lo que copiar o editar una skill no requiere reiniciar la API. Sin embargo, cambiar `SKILLS_DIR` en `.env` sí requiere reiniciarla. Algunas skills externas indican que el agente lea archivos adicionales, use herramientas específicas o ejecute código: esas capacidades no las aporta este servidor, así que la skill puede requerir adaptación o no funcionar como espera su autor. Revisa también su licencia antes de copiarla o redistribuirla.
-
-Git ignora las skills locales agregadas dentro de `skills/`; el archivo de ejemplo `skills/explicar-codigo/SKILL.md` sí forma parte del proyecto. Las reglas de `.gitignore` no dejan de rastrear archivos que ya estén versionados.
+```dotenv
+SKILLS_TOOL_FILTER_ENABLED=true
+SKILLS_READ_ONLY_ENABLED=true
+TOOL_CALL_LIMIT_ENABLED=true
+TOOL_REPEAT_DETECTION_ENABLED=true
+MAX_TOOL_CALLS=12
+```
 
 ## Contexto y consumo
 

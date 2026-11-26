@@ -8,6 +8,7 @@ descripcion: Asistente multimodal para hojas de cálculo, documentación, organi
 modelo: gemma-4-E4B-it-UD-Q4_K_XL
 
 perfil_prompt: trabajo
+skills: trabajo
 
 parametros:
   max_tokens: 8192

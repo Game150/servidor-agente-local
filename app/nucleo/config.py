@@ -70,9 +70,16 @@ def _ruta(nombre: str, defecto: Path) -> Path:
 
 MODELS_DIR = _ruta("MODELS_DIR", BASE_DIR / "models")
 AGENTS_DIR = _ruta("AGENTS_DIR", BASE_DIR / "config" / "agentes")
-SKILLS_DIR = _ruta("SKILLS_DIR", BASE_DIR / "skills")
+SKILLS_DIR = _ruta("SKILLS_DIR", BASE_DIR / "config" / "skills")
 LOG_DIR = _ruta("LOG_DIR", BASE_DIR / "logs")
 LOG_MAX_BYTES = _entero("LOG_MAX_BYTES", 5 * 1024 * 1024)
+SKILLS_TOOL_FILTER_ENABLED = _booleano("SKILLS_TOOL_FILTER_ENABLED", True)
+SKILLS_READ_ONLY_ENABLED = _booleano("SKILLS_READ_ONLY_ENABLED", True)
+TOOL_CALL_LIMIT_ENABLED = _booleano("TOOL_CALL_LIMIT_ENABLED", True)
+TOOL_REPEAT_DETECTION_ENABLED = _booleano("TOOL_REPEAT_DETECTION_ENABLED", True)
+MAX_TOOL_CALLS = _entero("MAX_TOOL_CALLS", 12)
+if MAX_TOOL_CALLS < 1:
+    raise ValueError("MAX_TOOL_CALLS debe ser un entero mayor o igual a 1.")
 
 # --- Motor de inferencia (llama.cpp) --------------------------------------
 

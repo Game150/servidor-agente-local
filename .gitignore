@@ -9,11 +9,8 @@ __pycache__/
 # Configuración local
 .env
 
-# Skills locales (se conserva el ejemplo del proyecto)
+# Archivos de la ubicación anterior de skills locales
 /skills/*
-!/skills/explicar-codigo/
-/skills/explicar-codigo/*
-!/skills/explicar-codigo/SKILL.md
 
 # Binarios locales de llama.cpp
 llama-b12600-bin-win-vulkan-x64/
