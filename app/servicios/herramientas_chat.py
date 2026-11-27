@@ -57,7 +57,10 @@ HERRAMIENTAS = {
     ),
     "leer_archivo": _esquema(
         "leer_archivo", "Lee texto UTF-8 o extrae texto de un PDF sin índice. Usa una ruta relativa; "
-        "elige líneas o página tú mismo si el usuario no las indicó. PDF escaneados requieren OCR.",
+        "elige líneas o página tú mismo si el usuario no las indicó. En PDF, inicio y fin seleccionan "
+        "líneas de la página indicada (primera por defecto); para continuar usa siguiente_pagina "
+        "y empieza en la línea 1; si hay truncamiento usa siguiente_desplazamiento con el mismo rango. "
+        "PDF escaneados requieren OCR.",
         {"ruta": {"type": "string"}, "inicio": {"type": "integer"}, "fin": {"type": "integer"},
          "pagina": {"type": "integer"}, "desplazamiento": {"type": "integer"}},
         ["ruta"],
@@ -212,10 +215,8 @@ class HerramientasProyecto:
 
     def leer_archivo(self, ruta, inicio=None, fin=None, pagina=None, desplazamiento=None):
         if isinstance(ruta, str) and Path(ruta).suffix.lower() == ".pdf":
-            if inicio is not None or fin is not None:
-                raise ValueError("Para PDF usa pagina y desplazamiento, no líneas.")
             return self._leer_pdf(ruta, 1 if pagina is None else pagina,
-                                  0 if desplazamiento is None else desplazamiento)
+                                  0 if desplazamiento is None else desplazamiento, inicio, fin)
         if pagina is not None or desplazamiento is not None:
             raise ValueError("pagina y desplazamiento solo se aplican a PDF.")
         inicio = 1 if inicio is None else inicio
@@ -233,9 +234,15 @@ class HerramientasProyecto:
         return {"ruta": ruta, "inicio": inicio, "fin": fin_devuelto,
                 "contenido": contenido_devuelto, "truncado": truncado}
 
-    def _leer_pdf(self, ruta, pagina, desplazamiento):
+    def _leer_pdf(self, ruta, pagina, desplazamiento, inicio=None, fin=None):
         if type(pagina) is not int or pagina < 1 or type(desplazamiento) is not int or desplazamiento < 0:
             raise ValueError("La página debe ser positiva y el desplazamiento no negativo.")
+        rango = inicio is not None or fin is not None
+        if rango:
+            inicio = 1 if inicio is None else inicio
+            fin = inicio + 99 if fin is None else fin
+            if type(inicio) is not int or type(fin) is not int or inicio < 1 or fin < inicio or fin - inicio >= 200:
+                raise ValueError("Solicita entre 1 y 200 líneas, con inicio y fin válidos.")
         _, contenido = self._leer_bytes(ruta, MAX_PDF)
         try:
             documento = PdfReader(io.BytesIO(contenido))
@@ -249,12 +256,23 @@ class HerramientasProyecto:
             raise ValueError(f"No se pudo leer el PDF: {error}") from error
         if not texto.strip():
             return {"ruta": ruta, "pagina": pagina, "total_paginas": total, "contenido": "",
+                    "siguiente_pagina": pagina + 1 if pagina < total else None,
                     "aviso": "Esta página no contiene texto extraíble; puede requerir OCR."}
+        datos_rango = {}
+        lineas = texto.splitlines()
+        if rango:
+            if inicio > len(lineas):
+                siguiente = f" Para continuar, usa pagina={pagina + 1} e inicio=1." if pagina < total else " Es la última página."
+                raise ValueError(f"La página {pagina} tiene {len(lineas)} línea(s).{siguiente}")
+            texto = "\n".join(lineas[inicio - 1:fin])
+            datos_rango = {"inicio": inicio, "fin": min(fin, len(lineas))}
         if desplazamiento >= len(texto):
             raise ValueError("El desplazamiento supera el texto de la página.")
-        fin = min(desplazamiento + MAX_SALIDA, len(texto))
-        return {"ruta": ruta, "pagina": pagina, "total_paginas": total, "contenido": texto[desplazamiento:fin],
-                "truncado": fin < len(texto), "siguiente_desplazamiento": fin if fin < len(texto) else None}
+        hasta = min(desplazamiento + MAX_SALIDA, len(texto))
+        return {"ruta": ruta, "pagina": pagina, "total_paginas": total, "total_lineas_pagina": len(lineas),
+                "siguiente_pagina": pagina + 1 if pagina < total else None, **datos_rango,
+                "contenido": texto[desplazamiento:hasta], "truncado": hasta < len(texto),
+                "siguiente_desplazamiento": hasta if hasta < len(texto) else None}
 
     def editar_archivo(self, ruta, antes, despues, confirmar):
         if not isinstance(antes, str) or not antes or len(antes) > 8000:

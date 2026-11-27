@@ -190,6 +190,35 @@ def test_listar_proyectos_informa_error(monkeypatch, capsys):
     assert "No pude consultar los proyectos" in capsys.readouterr().out
 
 
+def test_alias_y_comando_desconocido_no_llegan_al_modelo(monkeypatch, capsys):
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda cliente, agente, proyecto: None)
+    conversaciones = []
+
+    def responder_turno(cliente, agente, mensajes, proyecto, contexto):
+        conversaciones.append((proyecto, [m["content"] for m in mensajes]))
+        return "respuesta"
+
+    monkeypatch.setattr(chat, "responder", responder_turno)
+    transporte = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"proyectos": ["documentos"], "predeterminado": "documentos"}
+    ))
+    cliente = httpx.Client(transport=transporte)
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter(["hola", "/projectos", "/ayudaa", "sigue", "/projecto documentos", "nuevo", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert conversaciones == [
+        (None, ["hola"]),
+        (None, ["hola", "respuesta", "sigue"]),
+        ("documentos", ["nuevo"]),
+    ]
+    salida = capsys.readouterr().out
+    assert "documentos (predeterminado)" in salida
+    assert "Comando desconocido" in salida and "¿Quisiste decir /ayuda?" in salida
+
+
 def test_comando_rechaza_rutas_y_acepta_solo_nombres(monkeypatch, capsys):
     monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
     monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")

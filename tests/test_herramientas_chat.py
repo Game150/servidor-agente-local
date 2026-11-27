@@ -33,7 +33,8 @@ def crear_pdf(ruta, textos):
                 }),
             })
             flujo = DecodedStreamObject()
-            flujo.set_data(f"BT /F1 12 Tf 10 100 Td ({texto}) Tj ET".encode("ascii"))
+            instrucciones = ") Tj T* (".join(texto.split("\n"))
+            flujo.set_data(f"BT /F1 12 Tf 14 TL 10 100 Td ({instrucciones}) Tj ET".encode("ascii"))
             pagina[NameObject("/Contents")] = escritor._add_object(flujo)
     with ruta.open("wb") as archivo:
         escritor.write(archivo)
@@ -47,11 +48,40 @@ def test_leer_pdf_por_pagina_sin_indice(tmp_path):
     segunda = herramientas.leer_archivo("documento.pdf", pagina=2)
     assert primera["contenido"].strip() == "Primera pagina"
     assert primera["total_paginas"] == 2 and primera["pagina"] == 1
+    assert primera["siguiente_pagina"] == 2 and segunda["siguiente_pagina"] is None
+    assert primera["total_lineas_pagina"] == 1
     assert segunda["contenido"].strip() == "Segunda pagina"
     with pytest.raises(ValueError, match="2 páginas"):
         herramientas.leer_archivo("documento.pdf", pagina=3)
-    with pytest.raises(ValueError, match="no líneas"):
-        herramientas.leer_archivo("documento.pdf", inicio=1)
+    resultado = herramientas.leer_archivo("documento.pdf", inicio=1, fin=10)
+    assert resultado["contenido"] == "Primera pagina"
+    assert (resultado["inicio"], resultado["fin"], resultado["pagina"]) == (1, 1, 1)
+
+
+def test_pdf_lineas_y_continuacion_por_pagina(tmp_path, monkeypatch):
+    crear_pdf(tmp_path / "documento.pdf", ["Primera pagina", "Segunda pagina"])
+    herramientas = HerramientasProyecto(tmp_path)
+    monkeypatch.setattr(herramientas_chat, "MAX_SALIDA", 5)
+    primero = herramientas.leer_archivo("documento.pdf", inicio=1, fin=10, pagina=2)
+    segundo = herramientas.leer_archivo("documento.pdf", inicio=1, fin=10, pagina=2,
+                                        desplazamiento=primero["siguiente_desplazamiento"])
+    tercero = herramientas.leer_archivo("documento.pdf", inicio=1, fin=10, pagina=2,
+                                        desplazamiento=segundo["siguiente_desplazamiento"])
+    assert primero["contenido"] + segundo["contenido"] + tercero["contenido"] == "Segunda pagina"
+    assert segundo["truncado"] and not tercero["truncado"]
+    with pytest.raises(ValueError, match=r"página 1 tiene 1 línea\(s\).*pagina=2 e inicio=1"):
+        herramientas.leer_archivo("documento.pdf", inicio=2, fin=10, pagina=1)
+    with pytest.raises(ValueError, match=r"página 2 tiene 1 línea\(s\).*última página"):
+        herramientas.leer_archivo("documento.pdf", inicio=2, fin=10, pagina=2)
+    with pytest.raises(ValueError, match="200 líneas"):
+        herramientas.leer_archivo("documento.pdf", inicio=1, fin=201)
+
+
+def test_pdf_selecciona_lineas_en_la_pagina_elegida(tmp_path):
+    crear_pdf(tmp_path / "documento.pdf", ["Otra pagina", "Linea uno\nLinea dos\nLinea tres"])
+    resultado = HerramientasProyecto(tmp_path).leer_archivo("documento.pdf", inicio=2, fin=3, pagina=2)
+    assert resultado["contenido"] == "Linea dos\nLinea tres"
+    assert (resultado["inicio"], resultado["fin"], resultado["pagina"]) == (2, 3, 2)
 
 
 def test_pdf_truncado_continuable_y_pagina_sin_texto(tmp_path, monkeypatch):
@@ -295,7 +325,7 @@ def test_chat_lee_pdf_sin_pedir_lineas_ni_indice(tmp_path):
     contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": False}
     peticiones = []
     llamada = {"index": 0, "id": "id-pdf", "type": "function", "function": {
-        "name": "leer_archivo", "arguments": '{"ruta":"documento.pdf"}'
+        "name": "leer_archivo", "arguments": '{"ruta":"documento.pdf","inicio":1,"fin":10}'
     }}
 
     def servidor(request):

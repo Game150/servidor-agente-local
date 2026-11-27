@@ -1,4 +1,5 @@
 import argparse
+import difflib
 import json
 import math
 import os
@@ -550,13 +551,14 @@ def main(esperar_servidor=False):
                 banner(agente)
                 continue
             partes = entrada.split(maxsplit=1)
-            if entrada == "/proyectos":
+            comando = {"/projecto": "/proyecto", "/projectos": "/proyectos"}.get(partes[0], partes[0])
+            if comando == "/proyectos" and len(partes) == 1:
                 try:
                     elegir_proyecto(cliente, solo_listar=True)
                 except httpx.HTTPError as e:
                     console.print(c(ROJO, f"No pude consultar los proyectos: {e}"))
                 continue
-            if partes[0] == "/proyecto":
+            if comando == "/proyecto":
                 try:
                     if len(partes) == 1:
                         elegido = elegir_proyecto(cliente)
@@ -571,6 +573,14 @@ def main(esperar_servidor=False):
                     proyecto = elegido
                     mensajes = []
                     console.print(Text(f"Proyecto: {proyecto}. Conversación nueva."))
+                continue
+            if entrada.startswith("/"):
+                comandos = ("/ayuda", "/nuevo", "/agente", "/proyectos", "/proyecto", "/salir")
+                sugerencias = difflib.get_close_matches(comando, comandos, n=1, cutoff=0.6)
+                mensaje = "Comando desconocido. Usa /ayuda."
+                if sugerencias:
+                    mensaje += f" ¿Quisiste decir {sugerencias[0]}?"
+                console.print(c(ROJO, mensaje))
                 continue
             try:
                 contexto = preparar_herramientas(cliente, agente, proyecto)
