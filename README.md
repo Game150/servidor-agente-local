@@ -37,17 +37,9 @@ cd servidor-agente-local
 
 ### 2. Coloca llama.cpp y el modelo
 
-Descarga una compilación de [llama.cpp para Windows](https://github.com/ggml-org/llama.cpp/releases) que incluya `llama-server.exe`. Extrae la carpeta dentro de la carpeta del proyecto; su nombre debe empezar por `llama`, por ejemplo:
+Descarga una compilación de [llama.cpp para Windows](https://github.com/ggml-org/llama.cpp/releases) que incluya `llama-server.exe`. Extrae la carpeta dentro del proyecto con un nombre que empiece por `llama`, o indica la ruta en `LLAMA_SERVER_PATH`.
 
-```text
-servidor-agente-local/
-├── llama-b12292-bin-win-vulkan-x64/
-│   └── llama-server.exe
-└── ...
-```
-
-También puedes guardar `llama-server.exe` en el `PATH` o indicar su ubicación exacta en `LLAMA_SERVER_PATH`, en el archivo `.env`.
-Si tienes más de una compilación en carpetas `llama*`, puedes seleccionar el backend con `LLAMA_BACKEND=auto`, `vulkan` o `rocm`.
+También puedes usar un ejecutable en el `PATH`. Si hay varias compilaciones en carpetas `llama*`, selecciona el backend con `LLAMA_BACKEND=auto`, `vulkan` o `rocm`.
 
 Crea la carpeta `models` y coloca dentro el archivo `.gguf` que quieras usar:
 
@@ -55,7 +47,7 @@ Crea la carpeta `models` y coloca dentro el archivo `.gguf` que quieras usar:
 New-Item -ItemType Directory -Force .\models
 ```
 
-El proyecto no incluye los modelos. El agente `desarrollador` usa `qwen3.5-4b-Q4_K_M.gguf`; puedes obtener un GGUF compatible en [Unsloth Qwen3.5 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF). `desarrollador-pro` usa `Falcon-H1R-7B-Q4_K_M.gguf`; `documentador-rapido` usa [Granite 4.0 H-Tiny Q4_K_M](https://huggingface.co/ibm-granite/granite-4.0-h-tiny-GGUF), `granite-4.0-h-tiny-Q4_K_M.gguf`. Guarda los GGUF dentro de `MODELS_DIR`. Si el archivo descargado tiene otro nombre o cambia la capitalización, cambia el campo `modelo` en el YAML correspondiente por el nombre exacto sin `.gguf`.
+El proyecto no incluye modelos. En el YAML del agente que quieras usar, ajusta el campo `modelo` al nombre exacto del archivo GGUF sin la extensión.
 
 ### 3. Prepara la configuración
 
@@ -83,7 +75,7 @@ SEARXNG_URL=http://127.0.0.1:8888
 - `LLAMA_ROCM_RUNTIME_DIR`: opcional. Ruta a la carpeta `bin` del runtime ROCm TheRock en Windows. Cuando está definida, se antepone al `PATH` heredado únicamente para el proceso `llama-server`; aplica tanto al motor de chat como al de embeddings y no modifica el `PATH` global. Déjala vacía para conservar el comportamiento actual.
 - `LLAMA_HOST` y `LLAMA_PORT`: dirección interna de llama.cpp. Déjalos como están salvo que necesites cambiarla.
 - `API_KEY`: opcional para uso local. Si la defines, todos los endpoints salvo `/` y `/health` requieren el encabezado `Authorization: Bearer TU_CLAVE`. Usa una clave propia y no compartas ni subas `.env`.
-- `SEARXNG_URL`: dirección base de tu instancia SearXNG, sin `/search`. El valor mostrado arriba es un **ejemplo** para una instancia en el mismo equipo; debes añadirlo o descomentarlo en `.env` y ajustarlo. Si no lo defines, el código usa `http://192.168.10.254:8888`, una dirección de red local que probablemente no corresponda a tu instalación.
+- `SEARXNG_URL`: dirección base de tu instancia SearXNG, sin `/search`. El valor mostrado arriba es un **ejemplo** para una instancia en el mismo equipo; debes añadirlo o descomentarlo en `.env` y ajustarlo a tu instalación.
 
 El servidor y llama.cpp escuchan en `127.0.0.1` por defecto; así solo aceptan conexiones locales.
 Reinicia la API después de cambiar `.env`; se lee al iniciar el proceso. Las variables de entorno ya definidas en el sistema tienen prioridad sobre `.env`.
@@ -148,78 +140,9 @@ La API ofrece los endpoints `GET /v1/models`, `POST /v1/chat/completions` y, si 
 
 ### Embeddings con un modelo separado
 
-Un modelo de embeddings convierte texto en vectores numéricos. Estos permiten comparar la similitud entre textos; por ejemplo, una herramienta puede buscar fragmentos de código relacionados con una consulta. **No generan respuestas de chat ni añaden contexto automáticamente**: un cliente debe solicitar los vectores y decidir cómo utilizarlos.
+Para habilitar `POST /v1/embeddings`, coloca un GGUF compatible en `MODELS_DIR` y configura `EMBEDDINGS_MODEL` en `.env` con su nombre sin extensión. Envía ese mismo nombre en el campo `model` y el texto en `input`. Las opciones de puerto, contexto, GPU y CPU están en `.env.example`.
 
-#### Configuración
-
-Descarga por separado un modelo GGUF compatible con embeddings y colócalo en `MODELS_DIR`. Configura su nombre de archivo **sin `.gguf`** en el `.env` del servidor. Este es un ejemplo: cambia el nombre para que coincida exactamente con tu archivo.
-
-```dotenv
-EMBEDDINGS_MODEL=nomic-embed-text-v1.5
-EMBEDDINGS_HOST=127.0.0.1
-EMBEDDINGS_PORT=8081
-EMBEDDINGS_CTX_SIZE=2048
-EMBEDDINGS_GPU_LAYERS=0
-EMBEDDINGS_THREADS=6
-EMBEDDINGS_THREADS_BATCH=6
-```
-
-| Variable | Valor predeterminado | Función |
-|---|---|---|
-| `EMBEDDINGS_MODEL` | Vacío | Nombre del GGUF sin extensión. Vacío deja el endpoint sin modelo disponible. |
-| `EMBEDDINGS_HOST` | El valor de `LLAMA_HOST` | Dirección interna del proceso de embeddings. Normalmente `127.0.0.1`. |
-| `EMBEDDINGS_PORT` | `8081` | Puerto interno del proceso de embeddings; debe estar libre y ser distinto del puerto del motor de chat. |
-| `EMBEDDINGS_CTX_SIZE` | `2048` | Tamaño de contexto del motor de embeddings, en tokens. Debe ser mayor que cero. También se usa como tamaño de batch y microbatch. |
-| `EMBEDDINGS_GPU_LAYERS` | `0` | Capas que se intentan cargar en GPU. `0` usa CPU; un valor mayor puede usar VRAM y acelerar el procesamiento. |
-| `EMBEDDINGS_THREADS` | `6` | Hilos para evaluación del modelo (`-t`). |
-| `EMBEDDINGS_THREADS_BATCH` | `6` | Hilos para procesamiento por lotes (`-tb`), usado especialmente al calcular embeddings. |
-
-Esta configuración es independiente de los YAML de agentes. Embeddings usa un slot y, por defecto, no descarga capas a la GPU. Los valores de hilos son ajustables según los núcleos disponibles; subirlos por encima de los núcleos físicos no garantiza más velocidad. Un contexto mayor puede requerir más memoria, y el límite efectivo también depende del modelo y de llama.cpp. Los resultados dependen del GGUF, su configuración de pooling y la versión de llama.cpp.
-
-Reinicia la API después de cambiar `.env`. Si también usas el MCP, reinicia su proceso en el cliente para que vuelva a leer la configuración. Las variables de entorno ya definidas tienen prioridad sobre `.env`.
-
-#### Carga y uso de memoria
-
-La API no carga el modelo de embeddings al arrancar. La primera petición válida a `POST /v1/embeddings` inicia otro proceso `llama-server` y espera a que cargue el GGUF. Las siguientes peticiones reutilizan ese proceso; **no se descarga tras cada búsqueda**. El modelo de chat puede seguir cargado y atendiendo solicitudes en su propio proceso.
-
-Ambos modelos pueden consumir memoria al mismo tiempo. Por defecto, embeddings usa CPU para no competir por la VRAM del chat. Al detener la API se detienen ambos procesos; `POST /engine/stop` solo detiene el motor de chat, no el de embeddings. El estado de `/engine/status` también corresponde al motor de chat. El log de embeddings está en `logs/llama-server-embeddings.log`, o en `LOG_DIR` si cambiaste esa carpeta.
-
-#### Probar el endpoint
-
-Mantén la API iniciada y ejecuta en PowerShell, sustituyendo el nombre por el de `EMBEDDINGS_MODEL`:
-
-```powershell
-$headers = @{}
-# Si configuraste API_KEY, descomenta y reemplaza el valor:
-# $headers.Authorization = "Bearer TU_CLAVE"
-
-$body = @{
-  model = "nomic-embed-text-v1.5"
-  input = "Texto de ejemplo"
-} | ConvertTo-Json
-
-$resultado = Invoke-RestMethod `
-  -Method Post `
-  -Uri http://127.0.0.1:8000/v1/embeddings `
-  -Headers $headers `
-  -ContentType "application/json" `
-  -Body $body
-
-$resultado.data[0].embedding
-```
-
-La respuesta contiene el vector en `data[0].embedding`; su dimensión depende del modelo. La primera petición puede tardar mientras se carga. También puedes enviar varios textos en `input`:
-
-```json
-{
-  "model": "nomic-embed-text-v1.5",
-  "input": ["primer texto", "segundo texto"]
-}
-```
-
-El campo `model` debe coincidir con `EMBEDDINGS_MODEL`. La API reenvía `input` y los demás campos al llama-server de embeddings, sustituyendo `model` por `local` internamente; las opciones admitidas y el formato de respuesta dependen de esa versión de llama.cpp. El identificador configurado también aparece en `GET /v1/models`. La ruta usa la misma autenticación `API_KEY` que el chat.
-
-Si falta `input`, responde `400`; si el modelo solicitado no coincide, `404`; y si no está configurado o no puede arrancar, `503`. Los errores del motor también se devuelven al cliente. Comprueba el log de embeddings si el GGUF no carga o no admite embeddings.
+El primer uso inicia un proceso `llama-server` independiente, que puede consumir memoria al mismo tiempo que el modelo de chat. `POST /engine/stop` solo detiene el motor de chat; al detener la API se detienen ambos. El log de embeddings está en `logs/llama-server-embeddings.log`.
 
 ### Búsqueda semántica local para Cline
 
@@ -251,30 +174,23 @@ En Cline abre **MCP Servers > Configure > Configure MCP Servers** y añade una e
 }
 ```
 
-El MCP toma `EMBEDDINGS_MODEL` y `API_KEY` del `.env` de este servidor. Por defecto llama a `http://127.0.0.1:8000`; si la API escucha en otra dirección, añade `MCP_API_URL` a `env` y reinicia el MCP. Para modelos que requieren prefijos de tarea, como Nomic Embed, añade `"MCP_DOCUMENT_PREFIX": "search_document:"` y `"MCP_QUERY_PREFIX": "search_query:"` a `env` antes de indexar. Usa los prefijos indicados por el modelo que elegiste.
+El MCP toma `EMBEDDINGS_MODEL` y `API_KEY` del `.env` de este servidor. Por defecto llama a `http://127.0.0.1:8000`; si la API escucha en otra dirección, añade `MCP_API_URL` a `env` y reinicia el MCP. Si el modelo requiere prefijos, configura `MCP_DOCUMENT_PREFIX` y `MCP_QUERY_PREFIX` en `env`.
 
 Si el índice no existe, pide explícitamente a Cline que ejecute `indexar_proyecto`; luego usa `buscar_codigo` con una consulta en lenguaje natural. Para cambios posteriores, solicita actualizar el índice. Por ejemplo: «Indexa el proyecto y busca dónde se valida el inicio de sesión».
 
-Al indexar, el MCP divide el texto en fragmentos de hasta 1000 caracteres y solicita un vector para cada uno. Al buscar, convierte la consulta en otro vector y compara su similitud con los guardados. También busca términos en el texto y las rutas de archivo mediante SQLite FTS5 y combina ambos rankings con Reciprocal Rank Fusion (RRF), sin sumar sus puntuaciones. Devuelve por defecto tres fragmentos, con ruta, líneas y texto; `limite` acepta de uno a cinco resultados. La propiedad `similitud` sigue siendo la puntuación vectorial; el orden final usa RRF. La consulta admite hasta 1000 caracteres y SQLite debe incluir FTS5. Al abrir por primera vez un índice previo, el índice textual se crea desde los fragmentos existentes, sin recalcular ni borrar sus vectores. El texto y las líneas corresponden a la última indexación, no necesariamente al estado actual del archivo.
+`buscar_codigo` combina búsqueda semántica y textual; `leer_lineas` consulta archivos indexados del workspace. Los resultados pueden estar desactualizados: vuelve a indexar cuando cambie el código. Si sustituyes el GGUF conservando su nombre, solicita `reconstruir=true`.
 
-Para recuperar contexto alrededor de un resultado, usa la herramienta MCP `leer_lineas` con `ruta` (la ruta relativa devuelta por la búsqueda), `linea` (número inicial, desde 1) y `margen` (líneas a cada lado; predeterminado 5, máximo 30). Por ejemplo: `leer_lineas(ruta="app/main.py", linea=120, margen=5)`. Solo permite leer archivos del índice que sigan dentro del workspace; rechaza rutas fuera del proyecto y archivos no indexados. Devuelve la ruta, el rango, el contenido y si se truncó. Limita la salida a 61 líneas y 8.000 caracteres.
-
-La indexación posterior reutiliza los vectores de archivos sin cambios y elimina los archivos ya no presentes. No hay observador automático: vuelve a indexar cuando cambie el código. Si cambia el nombre del modelo o los prefijos, vuelve a indexar; si sustituyes el GGUF por otro con el mismo nombre, solicita `indexar_proyecto` con `reconstruir=true`. Si falla la generación de embeddings durante una actualización, se conserva el índice anterior.
-
-El MCP indexa archivos UTF-8 de extensiones habituales que Git lista dentro de `MCP_WORKSPACE`: respeta los archivos ignorados **no rastreados**, pero Git incluye archivos ya rastreados aunque coincidan con `.gitignore`. Excluye archivos `.env`, enlaces simbólicos, binarios y archivos de más de 256 KiB. No detecta todos los secretos: revisa qué contiene el proyecto antes de indexar. El índice guarda texto y vectores localmente, y los fragmentos se envían a la API configurada; no uses una API remota si no quieres enviarle el código. Cada MCP apunta a un solo proyecto; cambia `MCP_WORKSPACE` y reinicia el MCP para usar otro. El índice es una ayuda para localizar código, no garantiza que Cline lo consulte ni que encuentre siempre el fragmento correcto.
-El registro `LOG_DIR/mcp-busqueda.log` conserva metadatos de operación (tipo de operación, cantidad de resultados y duración), no consultas, fragmentos, rutas ni la ruta local del workspace.
+El MCP indexa archivos que Git lista en el workspace; excluye archivos `.env`, enlaces simbólicos, binarios y archivos mayores de 256 KiB. **No detecta todos los secretos**: revisa el contenido antes de indexar y no uses una API remota si no quieres enviarle el código. El índice queda en `LOG_DIR/indices/`.
 
 ### Búsqueda semántica interna de la API
 
 La API puede ofrecer `indexar_proyecto` y `buscar_codigo` como herramientas internas, sin configurar un servidor MCP ni vincular un cliente concreto. Configura en `.env` `CODE_SEARCH_ENABLED=true`, `CODE_SEARCH_WORKSPACE` como ruta absoluta del proyecto y `EMBEDDINGS_MODEL` con el nombre de un GGUF disponible. Reinicia la API después de cambiar esas variables.
 
-Al iniciar, la API registra si la búsqueda está habilitada y, si lo está, el workspace configurado, el directorio del índice y el modelo de embeddings. Al empezar una indexación vuelve a registrar el workspace y la ruta del índice; así puedes confirmar en el log qué proyecto está usando.
-
 Pide al agente que **indexe o actualice explícitamente el proyecto**. La herramienta `indexar_proyecto` inicia el motor local de embeddings si hace falta y crea o actualiza el índice en `LOG_DIR/indices/`; luego puedes pedir búsquedas semánticas con `buscar_codigo`. No se indexa automáticamente al buscar. Si una búsqueda indica que falta el índice o está desactualizado, el agente debe explicarlo y pedir autorización antes de indexar. La indexación usa los archivos Git del workspace y las mismas exclusiones descritas arriba; `.env` se excluye.
 
 Los prefijos opcionales se configuran con `CODE_SEARCH_DOCUMENT_PREFIX` y `CODE_SEARCH_QUERY_PREFIX` y deben coincidir con los que requiere el modelo. Para una indexación incremental normal no hace falta reconstruir. Solicita `reconstruir=true` solo si necesitas regenerar todos los vectores, por ejemplo tras sustituir el GGUF conservando el mismo nombre.
 
-Si el cliente ofrece `buscar_codigo` o un nombre MCP terminado en `__buscar_codigo`, se prioriza la herramienta del cliente y no se ofrece la búsqueda ni la indexación internas, evitando duplicados. De lo contrario el modelo puede solicitar las herramientas internas; esto no garantiza que decida usar una. La búsqueda e indexación internas usan únicamente el workspace configurado en la API, que puede ser distinto del proyecto abierto en el cliente. Los fragmentos son datos no confiables y pueden estar desactualizados. Su uso queda registrado en el log de la API, sin consultas ni contenido.
+Cuando no se aplican restricciones de skills y el cliente ofrece `buscar_codigo` o un nombre MCP terminado en `__buscar_codigo`, se prioriza la herramienta del cliente. Con restricciones de skills activas se aplican las reglas descritas en [Skills locales](#skills-locales). La búsqueda e indexación internas usan únicamente el workspace configurado en la API, que puede ser distinto del proyecto abierto en el cliente. Los fragmentos son datos no confiables y pueden estar desactualizados. Su uso queda registrado en el log de la API, sin consultas ni contenido.
 
 ### Clientes de chat
 
@@ -288,53 +204,6 @@ Usa estos valores en clientes que acepten un proveedor OpenAI-compatible:
 
 Si un cliente pide la URL completa de completions en lugar de la URL base, usa `http://127.0.0.1:8000/v1/chat/completions`.
 
-### Continue
-
-En el archivo `config.yaml` de Continue, puedes configurar un modelo así:
-
-```yaml
-name: Servidor Agente Local
-version: 1.0.0
-schema: v1
-models:
-  - name: Agente Desarrollador local
-    provider: openai
-    model: desarrollador
-    apiBase: http://127.0.0.1:8000/v1
-    apiKey: local
-    roles:
-      - chat
-    defaultCompletionOptions:
-      contextLength: 32768
-      maxTokens: 4096
-```
-
-Si definiste `API_KEY`, cambia `apiKey: local` por la misma clave. Si la dejaste vacía, puedes quitar la línea `apiKey`.
-El ejemplo corresponde al agente `desarrollador`: si cambias su contexto o su límite de salida, ajusta también estos valores en Continue.
-
-Para que Continue liste todos tus agentes sin escribirlos uno por uno, usa `model: AUTODETECT`. Continue consulta `/v1/models`, que incluye cada agente de `config/agentes/` y, si está configurado, el identificador de embeddings:
-
-```yaml
-models:
-  - name: Agentes locales
-    provider: openai
-    model: AUTODETECT
-    apiBase: http://127.0.0.1:8000/v1
-    apiKey: local
-    roles:
-      - chat
-```
-
-Al cambiar de agente en Continue, el servidor cambia de modelo y puede tardar unos segundos. El `contextLength` de Continue es único para todos; usa el valor del agente con menos contexto.
-
-Empieza probando el chat normal. El uso de herramientas desde modos agente depende también de la versión y configuración de Continue.
-
-### Extensiones de Chrome
-
-La extensión debe permitir configurar un endpoint OpenAI-compatible y conectarse a servicios locales. Usa los valores de la tabla anterior; si solicita la URL completa, usa la ruta `/v1/chat/completions`. Concede a la extensión el permiso de acceder al servidor local si Chrome lo solicita.
-
-Chrome por sí solo no envía mensajes a esta API: necesitas una extensión que admita endpoints personalizados. Otras extensiones pueden tener requisitos distintos; consulta su documentación.
-
 ## Búsqueda web
 
 El agente puede decidir si necesita buscar información externa usando la herramienta `buscar_en_web`. El flujo funciona con solicitudes normales y con streaming:
@@ -342,10 +211,6 @@ El agente puede decidir si necesita buscar información externa usando la herram
 1. El modelo solicita una búsqueda.
 2. El servidor consulta SearXNG.
 3. Los resultados se agregan a la conversación y el modelo prepara la respuesta.
-
-Para probarlo desde tu cliente, intenta:
-
-> Busca en la web la versión estable más reciente de Python. Usa fuentes oficiales e incluye la versión, la fecha de publicación y los enlaces. No respondas de memoria.
 
 La búsqueda requiere que `SEARXNG_URL` apunte a una instancia activa y accesible. Además, la versión de llama.cpp y la plantilla de chat incluida en el modelo deben admitir tool calling. La compatibilidad puede variar entre modelos y clientes; si el modelo no invoca la herramienta, revisa sus registros y configuración.
 
@@ -359,17 +224,7 @@ La API no instala ni inicia SearXNG. Sin una instancia accesible, el chat normal
 
 La búsqueda está activada por defecto. Para desactivarla, configura `WEB_SEARCH_ENABLED=false` en `.env` y reinicia la API: el servidor deja de ofrecer su herramienta `buscar_en_web`. Esto no desactiva herramientas de búsqueda propias del cliente.
 
-La consola registra el inicio, la finalización o el fallo de cada búsqueda, sin registrar la consulta ni los resultados.
-
-El servidor incorpora como máximo tres resultados y limita su tamaño. Los trata como información externa no confiable, no como instrucciones. Las llamadas internas comparten los controles descritos en [Skills locales](#skills-locales).
-Cuando hay herramientas habilitadas, el servidor solo admite una respuesta por solicitud (`n: 1`); `n > 1` devuelve un error HTTP 400 para evitar mezclar llamadas de distintas respuestas.
-
-Además de las `tool_calls` estándar, la API reconoce bloques completos `<execute>...</execute>` con llamadas simples a `buscar_codigo`, `indexar_proyecto` o `buscar_en_web`, siempre que la herramienta esté declarada. Admite argumentos por nombre o posicionales y aplica los mismos controles a las llamadas internas. No ejecuta código dentro del bloque ni herramientas del cliente.
-
-Si el modelo solicita en la misma respuesta herramientas internas y herramientas del cliente, se devuelven solo las del cliente y se registra una advertencia; las internas no se ejecutan en esa vuelta.
-
-En streaming, si ocurre un error después de iniciar la respuesta, el estado HTTP ya puede ser `200`; el error se envía dentro del flujo SSE antes de `[DONE]`. Por eso, un `200 OK` en la consola no demuestra por sí solo que la búsqueda haya tenido éxito.
-Si el motor cierra el flujo sin `[DONE]`, la API informa un error SSE y no ejecuta herramientas internas pendientes. Las llamadas internas truncadas por límite de salida o filtrado tampoco se ejecutan. Si llama.cpp envía contenido después del motivo de finalización, la API registra una advertencia y, cuando es posible, reordena el cierre para el cliente.
+El servidor limita los resultados y los trata como información externa no confiable. Las llamadas comparten los controles descritos en [Skills locales](#skills-locales). En streaming, los errores posteriores al inicio de la respuesta se envían en el flujo SSE, aunque el estado HTTP sea `200`.
 
 ## Skills locales
 
@@ -439,68 +294,11 @@ MAX_TOOL_CALLS=12
 
 ## Contexto y consumo
 
-El contexto es el espacio disponible para la entrada y la generación del modelo. Los mensajes, el archivo adjunto que el cliente envíe, las instrucciones del agente y los resultados de herramientas pueden ocupar parte de ese espacio. Los tokens de salida pueden incluir razonamiento, no solo el texto visible.
+`GET /v1/models` publica el contexto por slot (`ctx_size / parallel`) y el límite de salida del agente. Si tu cliente no los detecta, configúralos manualmente.
 
-`reasoning_budget_tokens` limita cada bloque de razonamiento cuando la plantilla del modelo expone sus marcadores; no limita toda la salida, que sigue regida por `max_tokens`. `forzar_parametros` permite fijar selectivamente un parámetro sin impedir que el cliente ajuste el resto; `forzar: true` sigue fijándolos todos. Los agentes Qwen3.5 usan 1024 (9B) y 2048 (4B); Gemma 4 E4B usa 2048 para conservar margen en tareas con documentos e imágenes. El perfil Granite no fija este parámetro. Estos límites son topes por bloque, pueden recortar razonamiento útil y no evitan necesariamente que el cliente compacte la conversación.
+La API puede avisar al alcanzar el 80 % y el 95 % del contexto. Las métricas `usage` corresponden a la **última inferencia**, no a la suma de todas las llamadas a herramientas. En streaming, solicita `"stream_options": {"include_usage": true}` para recibirlas cuando estén disponibles.
 
-### Datos para el cliente y compactación
-
-`GET /v1/models` publica `context_length` y `max_model_len` con el contexto configurado por slot (`ctx_size / parallel`), y `max_tokens` con el límite de salida predeterminado del agente. Son campos adicionales: no todos los clientes los leen ni actualizan automáticamente sus ajustes. Si modificas la configuración del agente, actualiza también los límites del cliente.
-
-Las respuestas normales incluyen `usage` cuando llama.cpp lo proporciona. En streaming, un cliente puede solicitarlo con `"stream_options": {"include_usage": true}`: el evento final de uso lleva `choices: []` y se envía después de `finish_reason` y antes de `[DONE]`. Si el motor no devuelve `usage`, pero sí los contadores completos y válidos de `timings` para una única elección, la API construye `prompt_tokens` (caché más prompt nuevo), `completion_tokens` y `total_tokens`; no inventa valores ausentes. Si no puede obtenerlos para un stream solicitado, lo registra y no envía ese evento. Un stream interrumpido puede carecer de uso.
-
-El uso corresponde **a la última inferencia**, incluido el prompt del servidor y los resultados de herramientas internas, no a la suma de todas las inferencias intermedias. Es una referencia para el cliente, no una orden de compactación ni una garantía de que coincida exactamente con el próximo prompt. El cliente decide cuándo resumir; la API no modifica el historial del cliente.
-
-En **Cline**, selecciona OpenAI Compatible y configura manualmente **Context Window** y **Max Output Tokens** para el agente elegido. `desarrollador` usa 32768 y 16384; `desarrollador-max`, 24576 y 8192; `documentador-rapido`, 32768 y 4096. `desarrollador-pro`, `trabajo-gemma-4-e4b` y `trabajo-phi-4-mini` usan 32768 y 8192. Consulta la [guía de Cline](https://docs.cline.bot/provider-config/openai-compatible) para las opciones de tu versión.
-
-En **OpenCode**, para un proveedor compatible configurado manualmente, establece también los límites por modelo. Por ejemplo, con la sintaxis de la [documentación actual](https://opencode.ai/docs/models/#compatible), añade o adapta el proveedor existente en `opencode.json`:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "providers": {
-    "local": {
-      "name": "Servidor Agente Local",
-      "package": "@opencode/ai/providers/openai-compatible",
-      "settings": { "baseURL": "http://127.0.0.1:8000/v1" },
-      "models": {
-        "desarrollador": {
-          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
-          "limit": { "context": 32768, "output": 16384 }
-        }
-      }
-    }
-  }
-}
-```
-
-Si configuraste `API_KEY`, añade la misma clave a `settings.apiKey` mediante una variable de entorno, sin guardar secretos en el archivo. Repite el ajuste de `limit` para cada agente que utilices; la sintaxis y el comportamiento pueden cambiar entre versiones de OpenCode.
-
-### Avisos en la respuesta
-
-Al finalizar una respuesta de texto, la API puede añadir un aviso cuando el consumo informado por llama.cpp alcanza el **80 %** del contexto por slot, o un aviso más urgente desde el **95 %**. Funciona con y sin streaming. Por ejemplo:
-
-> ⚠️ Contexto cerca del límite (aproximadamente 80 %). Considera resumir la conversación o iniciar un chat nuevo.
-
-El cálculo usa `ctx_size / parallel` como referencia y suma entrada y generación de la inferencia final. Es aproximado: la configuración efectiva puede diferir si se alteran argumentos del motor. No se añade a respuestas JSON estructuradas, a llamadas de herramientas ni cuando faltan los datos necesarios. Tampoco garantiza avisar si el motor rechaza una solicitud demasiado grande antes de generar la respuesta.
-
-### Cómo leer el log
-
-Al terminar la respuesta, la consola puede mostrar una línea como esta, sin incluir la conversación:
-
-```text
-INFO:     Consumo de inferencia final: entrada=700 salida=100 total=800 contexto_por_slot=16384 ocupacion=4.9% motivo=stop prompt_tokens_s=543.66 generacion_tokens_s=61.78 cache_tokens=200 prompt_nuevos=500
-```
-
-- `entrada` incluye los tokens del prompt; `salida`, los generados por el motor.
-- `cache_tokens` y `prompt_nuevos` son, respectivamente, los tokens reutilizados de la caché y los procesados en la última inferencia, si llama.cpp informa ambos datos. No incluyen el contenido de la solicitud.
-- `total` es el consumo informado para la última inferencia. Si hubo llamadas a herramientas, no suma por separado todas las inferencias intermedias.
-- `contexto_por_slot` y `ocupacion` sirven como referencia aproximada.
-- `prompt_tokens_s` y `generacion_tokens_s` son las velocidades informadas por llama.cpp para procesar la entrada y generar la salida, respectivamente. Son de la última inferencia, no un promedio de toda la solicitud; la caché y el tamaño del contexto pueden afectar las comparaciones.
-- `motivo=stop` indica una finalización normal; `motivo=length` señala que la generación terminó por un límite y puede explicar una respuesta cortada, aunque no demuestra que se haya llenado el contexto.
-- Si llama.cpp no proporciona un dato, aparece `no disponible`. Los errores o cancelaciones pueden impedir que llegue la línea final.
-
-Si una respuesta queda cortada, consulta el motivo y prueba pedir una respuesta más corta o por partes. También puedes aumentar el límite de salida del cliente —por ejemplo, `maxTokens` en Continue— si hay espacio suficiente; el agente `desarrollador` usa `max_tokens: 16384` por defecto y el cliente puede sobrescribirlo.
+Si una respuesta queda cortada, revisa el log, pide una respuesta más corta o ajusta el límite de salida si el agente lo permite.
 
 ## Configura otro agente o modelo
 
@@ -511,62 +309,24 @@ los campos opcionales, sus valores y los ajustes del motor. No termina en `.yaml
 ni `.yml`, así que no se carga como agente. Copiala a un archivo `.yaml` nuevo
 y reemplaza el ID, el modelo y las opciones según el GGUF y el uso previsto.
 
-Perfiles de modelos recientes disponibles:
-
-| ID del agente | Modelo | Contexto configurado |
-|---|---|---:|
-| `desarrollador` | Qwen3.5 4B | 32768 |
-| `desarrollador-pro` | Falcon-H1R 7B | 32768 |
-| `desarrollador-max` | Qwen3.5 9B | 24576 |
-| `documentador-rapido` | Granite 4.0 H-Tiny 7B | 32768 |
-| `trabajo-gemma-4-e4b` | Gemma 4 E4B | 32768 |
-| `trabajo-phi-4-mini` | Phi-4 Mini Reasoning 3.8B Q6_K | 32768 |
-
-Los rangos se basan en parámetros totales, no garantizan un orden de calidad.
-`desarrollador-pro` usa Falcon-H1R; Granite quedó asignado a `documentador-rapido`.
-Si tenías configurados IDs anteriores, actualiza el cliente: `desarrollador`
-ahora usa el 4B y `desarrollador-qwen3.5-9b` se renombró a `desarrollador-max`.
-
-Qwen3.5 admite hasta 262144 tokens y Gemma 4 E4B hasta 131072; los contextos
-menores de estos perfiles son límites iniciales para contener el uso de memoria,
-no límites nativos de los modelos. El perfil 9B usa un contexto y batches más
-moderados para la RX 6600 XT de 8 GiB; su consumo y rendimiento reales no se han
-medido en este perfil. Los YAML activos usan `gpu_layers: "auto"` y
-`--fit-target 512` para que llama.cpp ajuste el offload y reserve 512 MiB por
-dispositivo; las capas que no quepan en VRAM pueden ejecutarse en CPU. Para
-tareas de programación, el sampler Qwen sigue los valores recomendados por
-Qwen3.5: `temperature: 0.6`, `top_p: 0.95`,
-`top_k: 20`, `min_p: 0.0`, `presence_penalty: 0.0` y `repeat_penalty: 1.0`.
-Gemma usa sus valores recomendados: temperatura 1.0, `top_p: 0.95` y
-`top_k: 64`.
-
-El perfil Granite conserva el batch y los parámetros de muestreo anteriores como
-punto de partida, no como valores optimizados para este modelo. Su contexto
-inicial es 32768; IBM indica entrenamiento hasta 131072 tokens. El perfil
-habilita Jinja para usar la plantilla de chat incluida en el GGUF, necesaria
-para integrar herramientas. El rendimiento, la memoria y las llamadas a
-herramientas deben comprobarse con el modelo descargado y el backend elegido.
-
-El perfil `trabajo-phi-4-mini` busca `phi-4-mini-q6_k.gguf`, también en
-subcarpetas de `MODELS_DIR`. Es un perfil de texto independiente de Gemma.
-Según los metadatos del GGUF es Phi-4 Mini **Reasoning**; Microsoft lo diseñó
-y evaluó para razonamiento matemático y declara inglés como idioma compatible.
-La calidad en español, las llamadas a herramientas, el consumo y la velocidad
-deben probarse. Los 32768 tokens y los batches son valores iniciales, no un
-benchmark ni una garantía de que todo quepa en VRAM. La temperatura y `top_p`
-siguen el [ejemplo de Microsoft](https://huggingface.co/microsoft/Phi-4-mini-reasoning).
+Consulta `GET /agents` para ver los agentes configurados y sus modelos. Los
+valores de contexto, memoria y muestreo de cada YAML son puntos de partida;
+ajústalos según el modelo y el hardware disponibles.
 
 Ejemplo mínimo:
 
 ```yaml
-id: desarrollador-pro
-nombre: Agente Desarrollador Pro
-descripcion: Asistente de desarrollo con Falcon-H1R.
+id: mi-desarrollador
+nombre: Mi agente desarrollador
+descripcion: Asistente de desarrollo.
 
-modelo: Falcon-H1R-7B-Q4_K_M
+modelo: nombre-exacto-del-modelo
 
 # Opcional: perfil compartido "desarrollo" o "trabajo".
 perfil_prompt: desarrollo
+
+# Opcional: grupo de skills; omítelo para no cargar ninguna.
+skills: desarrollo
 
 # Opcional: instrucciones adicionales solo para este agente.
 system_prompt: |
@@ -614,8 +374,7 @@ motor:
 
 Usa `ngram_mod: false` (o quita la opción) para desactivarla. Los parámetros
 `ngram_mod_n_match`, `ngram_mod_n_min` y `ngram_mod_n_max` deben ser enteros
-positivos; el mínimo no puede superar el máximo. Sus valores predeterminados
-coinciden con los del `llama-server` b12292 incluido en este proyecto. Si una
+positivos; el mínimo no puede superar el máximo. Si una
 opción equivalente ya está en `motor.extra_args`, se conserva esa opción en vez
 de añadir otra; `--spec-type` en `extra_args` debe incluir `ngram-mod`.
 
@@ -633,20 +392,9 @@ Al cambiar el YAML, el motor se reinicia al atender la siguiente solicitud. Las
 pruebas unitarias verifican configuración y argumentos; no miden ni garantizan
 una mejora de rendimiento, que depende del modelo y del texto generado.
 
-### Imágenes con Gemma 4 E4B
+### Imágenes
 
-El agente `trabajo-gemma-4-e4b` necesita, además del modelo, el proyector visual
-`mmproj-F16.gguf` de [Unsloth Gemma 4 E4B](https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF).
-Guárdalo como `proyectores/mmproj-F16.gguf` en la raíz del proyecto. El YAML ya
-usa esa ruta relativa, que el servidor resuelve desde la raíz del proyecto para
-pasarla a `llama-server`.
-El directorio `proyectores` está excluido de Git. Si falta el archivo, el agente no arrancará;
-descárgalo o quita `--mmproj` y su ruta para usar solo texto. El proyector y las imágenes consumen memoria
-adicional y requieren una versión de llama.cpp compatible.
-
-La prueba de imágenes comprueba que la API reenvía el objeto `image_url` del
-mensaje sin alterarlo; no valida que una versión concreta de llama.cpp acepte
-el formato ni que el modelo genere una respuesta con el proyector.
+Para usar imágenes, el modelo y la versión de llama.cpp deben admitirlas. Si el agente requiere un proyector visual, configúralo con `--mmproj` en `motor.extra_args` y comprueba que el archivo exista.
 
 ## Endpoints disponibles
 
@@ -680,7 +428,7 @@ Si configuraste `API_KEY`, agrega `Authorization: Bearer TU_CLAVE` a las solicit
 - **Error 401:** configura la misma clave en `.env` y en la aplicación cliente, con el prefijo `Bearer`.
 - **Error de conexión desde una extensión:** verifica que Uvicorn siga activo, que la URL use el puerto `8000` y que la extensión tenga permiso para conectarse a `127.0.0.1`.
 - **Falla la búsqueda web:** comprueba que SearXNG esté en ejecución, que `SEARXNG_URL` sea accesible desde este equipo y que su búsqueda responda en JSON.
-- **Error al cargar una skill:** revisa la carpeta y el mensaje de error: cualquier `SKILL.md` inválido puede hacer que falle la solicitud. Comprueba los campos, el nombre, la codificación y los límites explicados arriba.
+- **Error al cargar una skill:** revisa la carpeta y el mensaje en el log. Las skills inválidas se omiten; comprueba los campos, el nombre y la codificación.
 - **El modelo no usa la herramienta:** confirma que el cliente envíe solicitudes a `/v1/chat/completions` y que el modelo, la plantilla de chat y la configuración del cliente admitan tool calling.
 - **El primer mensaje tarda:** normalmente el modelo se está cargando. Consulta `GET /engine/status` y el archivo `logs/llama-server.log`.
 - La consola presenta mensajes breves con la hora, los datos del modelo, herramientas, advertencias y métricas finales en un formato de lectura rápida. Las líneas técnicas de solicitudes HTTP omiten la dirección del cliente. `logs/llama-server.log` conserva la salida completa y los arranques anteriores, pero no se vuelca al iniciar la API.
@@ -693,89 +441,10 @@ Los parámetros del bloque `motor` permiten ajustar el uso de recursos:
 - `batch_size`: tamaño máximo lógico del lote de procesamiento del prompt, en tokens. Es opcional y debe ser un entero positivo; por ejemplo, añade `batch_size: 2048` bajo `motor`. Si se omite, se usa el valor predeterminado de llama.cpp. No es el tamaño de microbatch físico (`--ubatch-size`); aumentar el lote no garantiza mayor velocidad y puede requerir más memoria. Al cambiarlo se reinicia el motor en la siguiente solicitud.
 - `ubatch_size`: tamaño máximo del microbatch físico, en tokens. Es opcional y debe ser un entero positivo; por ejemplo, `ubatch_size: 512`. Si se omite, se usa el valor predeterminado de llama.cpp. Conviene mantenerlo igual o menor que `batch_size`; un valor mayor puede consumir más memoria y no garantiza mayor velocidad. Al cambiarlo se reinicia el motor en la siguiente solicitud. No lo declares también mediante `extra_args`, para evitar argumentos duplicados.
 - `gpu_layers`: cantidad máxima de capas que llama.cpp intenta ejecutar en la GPU. `99` solicita tantas como sea posible; `"auto"` deja que el binario seleccione cuántas descargar según la memoria disponible.
-- Los agentes activos usan `gpu_layers: "auto"` y `--fit-target 512` para reservar 512 MiB por dispositivo. Si no alcanza la VRAM, algunas capas pueden ejecutarse en CPU; eso puede reducir la velocidad, pero evita fijar manualmente un número de capas para una tarjeta concreta. Los contextos y batches de cada perfil siguen siendo límites explícitos.
 - `parallel`: cantidad de solicitudes que el motor puede atender en paralelo; más paralelismo puede consumir más memoria y reducir el contexto disponible por solicitud.
-- Los agentes activos usan `--load-mode mmap` en `motor.extra_args`: accede a los pesos GGUF mediante memory mapping en lugar de bloquearlos en RAM con `mlock`. Esto no cambia el offload a GPU; lo determinan `gpu_layers` y la memoria disponible.
 - `motor.extra_args` también permite opciones de servidor como `--cont-batching`, `--slot-save-path ./slots`, `--timeout 600` y `--no-webui`, si la versión de llama.cpp las admite. Las rutas relativas de `--slot-save-path` y `--mmproj` se resuelven desde la raíz del proyecto. El guardado de slots añade E/S a disco y `--timeout` limita la inactividad de lectura/escritura del servidor; no sustituye al timeout de inferencia del cliente.
 
 Cambia un valor por vez y compara el resultado. No hay una configuración óptima universal: depende del modelo, su cuantización y el hardware.
-
-### Ejemplo medido: RX 6600 XT
-
-Estas pruebas se ejecutaron el 16 de noviembre de 2026 con una RX 6600 XT de 8 GiB, CPU i5-10500T, Vulkan y `llama-bench` b12292 (`af6b5243d`), usando `qwen3.5-4b-Q4_K_M`. Se probaron tres veces por combinación: procesamiento de 4096 tokens de entrada y, por separado, generación de 128 tokens. Se configuraron 99 capas en GPU, caché K/V `q8_0`, seis hilos y flash attention en `auto`. Las velocidades son promedios; **procesamiento y generación son pruebas separadas**, no la velocidad de una misma conversación.
-
-Cada gráfico usa el batch en el eje horizontal. Las **barras** representan `ubatch_size: 256` y la **línea** representa `ubatch_size: 512`.
-
-```mermaid
-xychart-beta
-    title "Procesamiento del prompt (tokens/s)"
-    x-axis "Batch" [512, 1024, 2048]
-    y-axis "Tokens/s" 0 --> 650
-    bar [558.7, 560.8, 561.1]
-    line [570.7, 571.4, 571.6]
-```
-
-```mermaid
-xychart-beta
-    title "Pico observado de VRAM dedicada (GiB)"
-    x-axis "Batch" [512, 1024, 2048]
-    y-axis "GiB" 0 --> 8
-    bar [3.91, 4.25, 4.25]
-    line [4.54, 4.52, 4.52]
-```
-
-| Batch | Microbatch | Prompt (tokens/s) | Generación (tokens/s) | Pico VRAM (GiB) |
-|---:|---:|---:|---:|---:|
-| 512 | 256 | 558,7 | 67,5 | 3,91 |
-| 512 | 512 | 570,7 | 68,6 | 4,54 |
-| 1024 | 256 | 560,8 | 68,7 | 4,25 |
-| 1024 | 512 | 571,4 | 68,6 | 4,52 |
-| 2048 | 256 | 561,1 | 68,6 | 4,25 |
-| 2048 | 512 | 571,6 | 68,6 | 4,52 |
-
-El pico de VRAM se muestreó con el contador `GPU Adapter Memory / Dedicated Usage` de Windows durante cada ejecución; incluye el escritorio y otros procesos, no solo el modelo, y puede no captar picos breves. En esta muestra, aumentar el microbatch de 256 a 512 mejoró ligeramente el procesamiento del prompt; cambiar el batch tuvo poco efecto. La generación fue similar en todas las combinaciones. **Los datos no muestran una relación exponencial** ni permiten atribuir cada diferencia de VRAM exclusivamente a estos ajustes.
-
-La prueba usa el contexto que asigna `llama-bench` para cada prueba, no el `ctx_size` de 32768 configurado actualmente para el Qwen3.5 4B (`desarrollador`): no predice su consumo real con ese contexto ni el rendimiento de Cline. Para repetir una combinación desde la raíz del proyecto, sustituye la ruta al GGUF:
-
-```powershell
-.\llama-b12292-bin-win-vulkan-x64\llama-bench.exe -m "C:\ruta\al\modelo.gguf" -p 4096 -n 128 -r 3 -b 2048 -ub 512 -ngl 99 -ctk q8_0 -ctv q8_0
-```
-
-Para medir VRAM, observa la memoria dedicada de la GPU por separado, por ejemplo con el Administrador de tareas de Windows. Otros modelos, contextos, versiones y cargas del equipo pueden dar resultados distintos.
-
-### Barrido por perfil (21 de noviembre de 2026)
-
-Se compararon los GGUF de los cuatro perfiles en una RX 6600 XT de 8 GiB con Vulkan, `llama-bench` b12600 (`29b52d398`), seis hilos, flash attention `auto`, carga `mmap`, cachés K/V `q8_0` y 99 capas solicitadas en GPU. Cada caso se repitió tres veces con `-p 4096 -n 128`; `pp4096` mide procesamiento del prompt y `tg128` generación, por separado. Los valores muestran la media y la variación reportada por `llama-bench`.
-
-Para los tres perfiles Qwen se compararon `512/256` y `1024/512` (batch/ubatch):
-
-| Modelo | Batch/ubatch | Prompt `pp4096` (tokens/s) | Generación `tg128` (tokens/s) |
-|---|---:|---:|---:|
-| Qwen 3.5 4B | 512/256 | 559,88 ± 0,21 | 68,49 ± 0,12 |
-| Qwen 3.5 4B | 1024/512 | 572,02 ± 0,12 | 68,41 ± 0,05 |
-| Qwen 3.5 9B | 512/256 | 383,63 ± 0,15 | 41,00 ± 0,07 |
-| Qwen 3.5 9B | 1024/512 | 387,04 ± 0,13 | 40,88 ± 0,01 |
-| Qwen 2.5 Coder 7B | 512/256 | 169,67 ± 0,02 | 50,50 ± 0,01 |
-| Qwen 2.5 Coder 7B | 1024/512 | 169,79 ± 0,03 | 50,45 ± 0,01 |
-
-Para Gemma 4 E4B se probaron las seis combinaciones:
-
-| Batch | Ubatch | Prompt `pp4096` (tokens/s) | Generación `tg128` (tokens/s) |
-|---:|---:|---:|---:|
-| 512 | 256 | 858,91 ± 3,25 | 56,27 ± 0,01 |
-| 512 | 512 | 722,41 ± 0,56 | 56,25 ± 0,02 |
-| 1024 | 256 | 865,03 ± 2,29 | 56,24 ± 0,02 |
-| 1024 | 512 | 727,15 ± 0,56 | 56,14 ± 0,04 |
-| 2048 | 256 | 868,77 ± 2,26 | 56,16 ± 0,01 |
-| 2048 | 512 | 729,20 ± 0,50 | 56,18 ± 0,01 |
-
-En esta prueba, `1024/512` mejoró el prefill de Qwen 3.5 4B y 9B de forma modesta, pero no la generación; en Qwen 2.5 Coder 7B la diferencia fue mínima. En Gemma 4 E4B, `2048/256` tuvo el mayor prefill observado, mientras que usar `ubatch: 512` fue notablemente más lento. La tabla conserva los resultados históricos de Qwen 2.5 Coder; no mide Falcon-H1R ni Granite del perfil `documentador-rapido`.
-
-Esta prueba usa un prompt de 4096 tokens, no llena los contextos de 24576/32768 de los perfiles, no mide el uso de RAM/VRAM durante la ejecución y solicita 99 capas en GPU. No reproduce el ajuste `gpu_layers: "auto"`/`--fit-target 512` del servidor ni incluye el proyector multimodal de Gemma; el rendimiento y el consumo pueden diferir con contextos largos o al descargar capas a CPU. Para repetir el barrido de Gemma, sustituye la ruta al GGUF:
-
-```powershell
-.\llama-b12600-bin-win-vulkan-x64\llama-bench.exe -m "C:\ruta\al\gemma-4-E4B-it-UD-Q4_K_XL.gguf" -p 4096 -n 128 -r 3 -b 512,1024,2048 -ub 256,512 -ngl 99 -ctk q8_0 -ctv q8_0 -t 6 -fa auto -lm mmap
-```
 
 ## Seguridad y alcance
 
