@@ -30,12 +30,13 @@ RRF_K = 60
 
 class IndiceCodigo:
     _candado_cache = threading.Lock()
-    _cache_vectores = None
+    _cache_vectores = {}
 
     def __init__(
         self, proyecto: Path, directorio_indice: Path, url: str, modelo: str, clave: str,
         prefijo_documento: str = "", prefijo_consulta: str = "",
         modelo_peticion: str | None = None,
+        nombre_proyecto: str | None = None,
     ) -> None:
         self.proyecto = proyecto.resolve(strict=True)
         if not self.proyecto.is_dir():
@@ -50,6 +51,7 @@ class IndiceCodigo:
         self.prefijo_consulta = prefijo_consulta
         identificador = hashlib.sha256(str(self.proyecto).encode("utf-8")).hexdigest()
         self.ruta = directorio_indice / f"codigo-{identificador}.sqlite3"
+        self.clave_proyecto = nombre_proyecto if nombre_proyecto is not None else str(self.ruta)
         self._candado = threading.Lock()
 
     def _conexion(self) -> sqlite3.Connection:
@@ -302,7 +304,7 @@ class IndiceCodigo:
                 raise RuntimeError("Cambió la configuración del modelo. Ejecuta indexar_proyecto.")
             clave_cache = (str(self.ruta), metadata.get("revision_indice"))
             with IndiceCodigo._candado_cache:
-                cache = IndiceCodigo._cache_vectores
+                cache = IndiceCodigo._cache_vectores.get(self.clave_proyecto)
                 if cache is None or cache[0] != clave_cache:
                     filas = conexion.execute(
                         "SELECT rowid, ruta, inicio, fin, texto, vector FROM fragmentos ORDER BY rowid"
@@ -312,7 +314,7 @@ class IndiceCodigo:
                         raise RuntimeError("La dimensión del modelo cambió. Indexa con reconstruir=true.")
                     matriz = np.asarray(vectores, dtype=np.float64)
                     cache = (clave_cache, [fila[:5] for fila in filas], matriz)
-                    IndiceCodigo._cache_vectores = cache
+                    IndiceCodigo._cache_vectores[self.clave_proyecto] = cache
             _, filas, matriz = cache
             if filas and matriz.shape[1] != len(vector):
                 raise RuntimeError("La dimensión del modelo cambió. Indexa con reconstruir=true.")

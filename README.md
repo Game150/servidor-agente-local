@@ -190,7 +190,33 @@ Pide al agente que **indexe o actualice explícitamente el proyecto**. La herram
 
 Los prefijos opcionales se configuran con `CODE_SEARCH_DOCUMENT_PREFIX` y `CODE_SEARCH_QUERY_PREFIX` y deben coincidir con los que requiere el modelo. Para una indexación incremental normal no hace falta reconstruir. Solicita `reconstruir=true` solo si necesitas regenerar todos los vectores, por ejemplo tras sustituir el GGUF conservando el mismo nombre.
 
-Cuando no se aplican restricciones de skills y el cliente ofrece `buscar_codigo` o un nombre MCP terminado en `__buscar_codigo`, se prioriza la herramienta del cliente. Con restricciones de skills activas se aplican las reglas descritas en [Skills locales](#skills-locales). La búsqueda e indexación internas usan únicamente el workspace configurado en la API, que puede ser distinto del proyecto abierto en el cliente. Los fragmentos son datos no confiables y pueden estar desactualizados. Su uso queda registrado en el log de la API, sin consultas ni contenido.
+Cuando no se aplican restricciones de skills y el cliente ofrece `buscar_codigo` o un nombre MCP terminado en `__buscar_codigo`, se prioriza la herramienta del cliente. Con restricciones de skills activas se aplican las reglas descritas en [Skills locales](#skills-locales). La búsqueda e indexación internas usan únicamente los proyectos configurados en la API, que pueden ser distintos del proyecto abierto en el cliente. Los fragmentos son datos no confiables y pueden estar desactualizados. Su uso queda registrado en el log de la API, sin consultas ni contenido.
+
+#### Varios proyectos
+
+Opcionalmente, crea `config/proyectos.yaml` con rutas absolutas y nombres únicos (letras, números, guion o guion bajo):
+
+```yaml
+predeterminado: tienda
+proyectos:
+  - nombre: tienda
+    ruta: 'C:\proyectos\tienda'
+  - nombre: inventario
+    ruta: 'C:\proyectos\inventario'
+```
+
+Puedes cambiar la ubicación con `PROYECTOS_PATH` en `.env`. Sin este archivo se conserva el comportamiento de `CODE_SEARCH_WORKSPACE`. Para reutilizar el índice existente, configura como predeterminado el mismo workspace anterior: su índice permanece en `LOG_DIR/indices`. Los demás se guardan en subcarpetas propias.
+
+`GET /proyectos` devuelve los nombres y el predeterminado. En `POST /v1/chat/completions`, el campo opcional `proyecto` selecciona el proyecto de la conversación; en `chat.py` usa `/proyecto`. La herramienta `buscar_codigo` también puede seleccionar un nombre de la lista; nunca recibe una ruta. La búsqueda no indexa proyectos automáticamente.
+
+Para indexar explícitamente otro proyecto, con la API de embeddings ejecutándose, usa el script MCP existente:
+
+```powershell
+$env:MCP_PROYECTO = "inventario"
+.\.venv\Scripts\python.exe -c "from mcp_busqueda import indexar_proyecto; print(indexar_proyecto())"
+```
+
+El MCP usa `MCP_API_URL` y `API_KEY` para conectar con la API. Si se usan prefijos, configura `MCP_DOCUMENT_PREFIX` y `MCP_QUERY_PREFIX` iguales a los correspondientes `CODE_SEARCH_DOCUMENT_PREFIX` y `CODE_SEARCH_QUERY_PREFIX` de la API. Con el catálogo, `MCP_PROYECTO` selecciona un proyecto fijo para el proceso MCP; sin él se usa el predeterminado.
 
 ### Clientes de chat
 

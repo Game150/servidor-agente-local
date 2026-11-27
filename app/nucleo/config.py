@@ -71,6 +71,7 @@ def _ruta(nombre: str, defecto: Path) -> Path:
 MODELS_DIR = _ruta("MODELS_DIR", BASE_DIR / "models")
 AGENTS_DIR = _ruta("AGENTS_DIR", BASE_DIR / "config" / "agentes")
 SKILLS_DIR = _ruta("SKILLS_DIR", BASE_DIR / "config" / "skills")
+PROYECTOS_PATH = _ruta("PROYECTOS_PATH", BASE_DIR / "config" / "proyectos.yaml")
 LOG_DIR = _ruta("LOG_DIR", BASE_DIR / "logs")
 LOG_MAX_BYTES = _entero("LOG_MAX_BYTES", 5 * 1024 * 1024)
 SKILLS_TOOL_FILTER_ENABLED = _booleano("SKILLS_TOOL_FILTER_ENABLED", True)
@@ -107,14 +108,14 @@ if EMBEDDINGS_THREADS <= 0:
 if EMBEDDINGS_THREADS_BATCH <= 0:
     raise ValueError("EMBEDDINGS_THREADS_BATCH debe ser mayor que 0.")
 
-# Búsqueda semántica interna, sobre un único proyecto configurado explícitamente.
+# Búsqueda semántica interna, sobre proyectos configurados explícitamente.
 CODE_SEARCH_ENABLED = _booleano("CODE_SEARCH_ENABLED", False)
 _code_search_workspace = os.getenv("CODE_SEARCH_WORKSPACE", "").strip()
 CODE_SEARCH_WORKSPACE = Path(_code_search_workspace).expanduser() if _code_search_workspace else None
 CODE_SEARCH_DOCUMENT_PREFIX = os.getenv("CODE_SEARCH_DOCUMENT_PREFIX", "").strip()
 CODE_SEARCH_QUERY_PREFIX = os.getenv("CODE_SEARCH_QUERY_PREFIX", "").strip()
 if CODE_SEARCH_ENABLED:
-    if CODE_SEARCH_WORKSPACE is None or not CODE_SEARCH_WORKSPACE.is_absolute():
+    if (CODE_SEARCH_WORKSPACE is None or not CODE_SEARCH_WORKSPACE.is_absolute()) and not PROYECTOS_PATH.is_file():
         raise ValueError("CODE_SEARCH_WORKSPACE debe ser una ruta absoluta cuando CODE_SEARCH_ENABLED esta activo.")
     if not EMBEDDINGS_MODEL:
         raise ValueError("Configura EMBEDDINGS_MODEL para activar CODE_SEARCH_ENABLED.")

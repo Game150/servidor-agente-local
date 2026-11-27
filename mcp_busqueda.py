@@ -9,8 +9,9 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from app.nucleo.config import API_KEY, EMBEDDINGS_MODEL, LOG_DIR
+from app.nucleo.config import API_KEY, CODE_SEARCH_WORKSPACE, EMBEDDINGS_MODEL, LOG_DIR, PROYECTOS_PATH
 from app.servicios.indice_codigo import IndiceCodigo
+from app.servicios.proyectos import cargar_proyectos
 
 mcp = FastMCP("busqueda-codigo-local")
 
@@ -32,6 +33,21 @@ logger.info("MCP iniciado")
 
 @lru_cache(maxsize=1)
 def _indice() -> IndiceCodigo:
+    if PROYECTOS_PATH.is_file():
+        catalogo = cargar_proyectos(PROYECTOS_PATH, CODE_SEARCH_WORKSPACE)
+        nombre = catalogo.seleccionar(os.getenv("MCP_PROYECTO") or None)
+        return IndiceCodigo(
+            catalogo.rutas[nombre],
+            catalogo.directorio_indice(nombre, LOG_DIR / "indices"),
+            os.getenv("MCP_API_URL", "http://127.0.0.1:8000"),
+            EMBEDDINGS_MODEL,
+            API_KEY,
+            (os.getenv("MCP_DOCUMENT_PREFIX", "").strip() + " ")
+            if os.getenv("MCP_DOCUMENT_PREFIX", "").strip() else "",
+            (os.getenv("MCP_QUERY_PREFIX", "").strip() + " ")
+            if os.getenv("MCP_QUERY_PREFIX", "").strip() else "",
+            nombre_proyecto=nombre,
+        )
     workspace = os.getenv("MCP_WORKSPACE", "").strip()
     if not workspace:
         raise ValueError("Configura MCP_WORKSPACE con la ruta absoluta del proyecto.")

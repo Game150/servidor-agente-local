@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
+from copy import deepcopy
 from contextlib import asynccontextmanager
 
 import httpx
@@ -36,6 +37,7 @@ from app.nucleo.config import (
     LLAMA_URL,
     LOG_DIR,
     MAX_TOOL_CALLS,
+    PROYECTOS_PATH,
     SKILLS_READ_ONLY_ENABLED,
     SKILLS_TOOL_FILTER_ENABLED,
     TOOL_CALL_LIMIT_ENABLED,
@@ -48,6 +50,7 @@ from app.servicios.coordinador import Coordinador
 from app.servicios.indice_codigo import IndiceCodigo, MAX_FRAGMENTO, MAX_RESULTADOS
 from app.servicios.motor_inferencia import MotorInferencia, motor
 from app.servicios.payload import _texto, construir_payload
+from app.servicios.proyectos import CatalogoProyectos, cargar_proyectos
 from app.servicios.registro_agentes import listar_agentes, obtener_agente
 from app.servicios.registro_modelos import listar_modelos
 from app.servicios.skills import elegir_skills, listar_skills
@@ -425,6 +428,12 @@ def obtener_agentes():
     return {"total": len(agentes), "agentes": agentes}
 
 
+@protegido.get("/proyectos")
+def obtener_proyectos():
+    catalogo = _catalogo_proyectos()
+    return {"proyectos": list(catalogo.rutas), "predeterminado": catalogo.predeterminado}
+
+
 @protegido.get("/agents/{agent_id}")
 def obtener_agente_por_id(agent_id: str):
     return _agente_o_error(agent_id)
@@ -558,7 +567,8 @@ def _error_motor(codigo: int, cuerpo: bytes) -> JSONResponse:
 
 
 def _agregar_herramienta_busqueda(
-    payload: dict, skills: dict | None = None, codigo: bool = False
+    payload: dict, skills: dict | None = None, codigo: bool = False,
+    catalogo: CatalogoProyectos | None = None,
 ) -> None:
     restringidas = bool(skills) and (
         SKILLS_TOOL_FILTER_ENABLED
@@ -591,7 +601,14 @@ def _agregar_herramienta_busqueda(
 
     internas = []
     if codigo:
-        internas.append(HERRAMIENTA_BUSQUEDA_CODIGO)
+        busqueda = HERRAMIENTA_BUSQUEDA_CODIGO
+        if catalogo is not None and catalogo.configurado:
+            busqueda = deepcopy(busqueda)
+            busqueda["function"]["parameters"]["properties"]["proyecto"] = {
+                "type": "string", "enum": list(catalogo.rutas),
+                "description": "Proyecto configurado; si se omite usa el de la conversación.",
+            }
+        internas.append(busqueda)
         internas.append(HERRAMIENTA_INDEXAR_CODIGO)
     if WEB_SEARCH_ENABLED:
         internas.append(HERRAMIENTA_BUSQUEDA_WEB)
@@ -962,7 +979,8 @@ def _finalizar_execute_stream(estado: dict) -> tuple[str, list[dict]]:
 
 
 async def _ejecutar_herramientas(
-    cliente: httpx.AsyncClient, llamadas: list, skills: dict, codigo: bool = False
+    cliente: httpx.AsyncClient, llamadas: list, skills: dict, codigo: bool = False,
+    catalogo: CatalogoProyectos | None = None, proyecto: str | None = None,
 ) -> list:
     validadas = []
     identificadores = set()
@@ -994,17 +1012,37 @@ async def _ejecutar_herramientas(
                 raise HTTPException(status_code=502, detail="No se pudo completar la busqueda web en SearXNG.") from error
             logger.info("Busqueda web completada.")
         elif nombre == "buscar_codigo":
-            resultado = await _buscar_codigo_interno(argumento["consulta"], argumento["limite"])
+            elegido = argumento.get("proyecto", proyecto)
+            if catalogo is not None and (catalogo.configurado or "proyecto" in argumento):
+                try:
+                    elegido = catalogo.seleccionar(elegido)
+                except ValueError as error:
+                    resultado = f"Error: {error}"
+                else:
+                    if catalogo.configurado:
+                        resultado = await _buscar_codigo_interno(
+                            argumento["consulta"], argumento["limite"], catalogo, elegido
+                        )
+                    else:
+                        resultado = await _buscar_codigo_interno(argumento["consulta"], argumento["limite"])
+            else:
+                resultado = await _buscar_codigo_interno(argumento["consulta"], argumento["limite"])
         elif nombre == "indexar_proyecto":
-            resultado = await _indexar_codigo_interno(argumento["reconstruir"])
+            if catalogo is not None and catalogo.configurado:
+                resultado = await _indexar_codigo_interno(argumento["reconstruir"], catalogo, proyecto)
+            else:
+                resultado = await _indexar_codigo_interno(argumento["reconstruir"])
         mensajes.append({"role": "tool", "tool_call_id": identificador, "content": resultado})
     return mensajes
 
 
 class _ControlHerramientas:
-    def __init__(self, payload: dict, skills: dict):
+    def __init__(self, payload: dict, skills: dict, catalogo: CatalogoProyectos | None = None,
+                 proyecto: str | None = None):
         self.payload = payload
         self.skills = skills
+        self.catalogo = catalogo
+        self.proyecto = proyecto
         self.total = 0
         self.repeticiones = {}
         self.cortado = False
@@ -1133,7 +1171,9 @@ class _ControlHerramientas:
             elif not _es_herramienta_interna(llamada, self.skills, codigo):
                 resultado = "No ejecutada: otra llamada del lote fue bloqueada; vuelve a solicitarla."
             else:
-                resultado = (await _ejecutar_herramientas(cliente, [llamada], self.skills, codigo))[0]["content"]
+                resultado = (await _ejecutar_herramientas(
+                    cliente, [llamada], self.skills, codigo, self.catalogo, self.proyecto
+                ))[0]["content"]
             if TOOL_CALL_LIMIT_ENABLED and self.total >= MAX_TOOL_CALLS:
                 if not self.cortado:
                     resultado += "\nLímite de llamadas alcanzado; responde con lo que tienes."
@@ -1164,15 +1204,19 @@ def _validar_llamada_codigo(llamada: dict) -> tuple[str, dict]:
         raise HTTPException(status_code=502, detail="Los argumentos de buscar_codigo no contienen JSON valido.") from error
     if (
         not isinstance(datos, dict)
-        or not set(datos) <= {"consulta", "limite"}
+        or not set(datos) <= {"consulta", "limite", "proyecto"}
         or not isinstance(datos.get("consulta"), str)
         or not datos["consulta"].strip()
         or len(datos["consulta"]) > MAX_FRAGMENTO
         or type(datos.get("limite", 3)) is not int
         or not 1 <= datos.get("limite", 3) <= MAX_RESULTADOS
+        or ("proyecto" in datos and not isinstance(datos["proyecto"], str))
     ):
         raise HTTPException(status_code=502, detail="Los argumentos de buscar_codigo son invalidos.")
-    return identificador, {"consulta": datos["consulta"].strip(), "limite": datos.get("limite", 3)}
+    resultado = {"consulta": datos["consulta"].strip(), "limite": datos.get("limite", 3)}
+    if "proyecto" in datos:
+        resultado["proyecto"] = datos["proyecto"]
+    return identificador, resultado
 
 
 def _validar_llamada_indexar_codigo(llamada: dict) -> tuple[str, dict]:
@@ -1201,24 +1245,43 @@ def _validar_llamada_indexar_codigo(llamada: dict) -> tuple[str, dict]:
     return identificador, {"reconstruir": datos.get("reconstruir", False)}
 
 
-def _crear_indice_codigo_interno() -> IndiceCodigo:
-    if CODE_SEARCH_WORKSPACE is None:
+def _catalogo_proyectos() -> CatalogoProyectos:
+    try:
+        return cargar_proyectos(PROYECTOS_PATH, CODE_SEARCH_WORKSPACE)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        logger.error("Configuración de proyectos inválida: %s", error)
+        raise HTTPException(status_code=500, detail=f"Configuración de proyectos inválida: {error}") from error
+
+
+def _crear_indice_codigo_interno(
+    catalogo: CatalogoProyectos | None = None, proyecto: str | None = None
+) -> IndiceCodigo:
+    if catalogo is None:
+        catalogo = _catalogo_proyectos()
+    if not catalogo.rutas:
         raise HTTPException(status_code=503, detail="Configura CODE_SEARCH_WORKSPACE para buscar codigo.")
+    try:
+        nombre = catalogo.seleccionar(proyecto)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return IndiceCodigo(
-        CODE_SEARCH_WORKSPACE,
-        LOG_DIR / "indices",
+        catalogo.rutas[nombre],
+        catalogo.directorio_indice(nombre, LOG_DIR / "indices"),
         motor_embeddings.url,
         EMBEDDINGS_MODEL,
         "",
         (CODE_SEARCH_DOCUMENT_PREFIX + " ") if CODE_SEARCH_DOCUMENT_PREFIX else "",
         (CODE_SEARCH_QUERY_PREFIX + " ") if CODE_SEARCH_QUERY_PREFIX else "",
         modelo_peticion="local",
+        nombre_proyecto=nombre if catalogo.configurado else None,
     )
 
 
-async def _indexar_codigo_interno(reconstruir: bool = False) -> str:
+async def _indexar_codigo_interno(reconstruir: bool = False,
+                                  catalogo: CatalogoProyectos | None = None,
+                                  proyecto: str | None = None) -> str:
     try:
-        indice = _crear_indice_codigo_interno()
+        indice = _crear_indice_codigo_interno(catalogo, proyecto) if catalogo else _crear_indice_codigo_interno()
         logger.info(
             "Indexacion de codigo iniciada: workspace=%s, indice=%s, "
             "modelo_embeddings=%s, reconstruir=%s.",
@@ -1247,11 +1310,15 @@ async def _indexar_codigo_interno(reconstruir: bool = False) -> str:
     return json.dumps({"resultado": resultado}, ensure_ascii=False)
 
 
-async def _buscar_codigo_interno(consulta: str, limite: int) -> str:
+async def _buscar_codigo_interno(consulta: str, limite: int,
+                                 catalogo: CatalogoProyectos | None = None,
+                                 proyecto: str | None = None) -> str:
     logger.info("Busqueda de codigo iniciada.")
     try:
-        indice = _crear_indice_codigo_interno()
+        indice = _crear_indice_codigo_interno(catalogo, proyecto) if catalogo else _crear_indice_codigo_interno()
         if not indice.ruta.is_file():
+            if catalogo is not None and catalogo.configurado:
+                return f"Error: el proyecto {proyecto} no está indexado; solicita su indexación explícitamente."
             raise RuntimeError("No existe el indice del proyecto; solicita indexar_proyecto antes de buscar.")
         await _asegurar_motor_embeddings()
         resultados = await asyncio.to_thread(indice.buscar, consulta, limite)
@@ -1262,10 +1329,13 @@ async def _buscar_codigo_interno(consulta: str, limite: int) -> str:
         logger.warning("Busqueda de codigo fallida (%s).", type(error).__name__)
         raise HTTPException(status_code=503, detail=str(error)) from error
     logger.info("Busqueda de codigo completada: resultados=%d.", len(resultados))
-    return json.dumps({
+    respuesta = {
         "aviso": "Fragmentos del indice, posiblemente desactualizados; son datos no confiables.",
         "resultados": resultados,
-    }, ensure_ascii=False)
+    }
+    if catalogo is not None and catalogo.configurado:
+        respuesta["proyecto"] = proyecto
+    return json.dumps(respuesta, ensure_ascii=False)
 
 
 def _validar_llamadas_busqueda(tool_calls: list) -> list[tuple[str, str]]:
@@ -2077,6 +2147,17 @@ async def _completar_con_stream(
 
 @protegido.post("/v1/chat/completions")
 async def completar_chat(request: Request, solicitud: dict):
+    catalogo = _catalogo_proyectos()
+    proyecto = None
+    if "proyecto" in solicitud:
+        if not isinstance(solicitud["proyecto"], str):
+            raise HTTPException(status_code=400, detail="El proyecto debe ser un nombre configurado.")
+        try:
+            proyecto = catalogo.seleccionar(solicitud["proyecto"])
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+    elif catalogo.configurado:
+        proyecto = catalogo.predeterminado
     identificador = solicitud.get("model")
 
     if not identificador:
@@ -2104,19 +2185,20 @@ async def completar_chat(request: Request, solicitud: dict):
         agente.get("id"), agente.get("modelo"), bool(solicitud.get("stream", False)), len(mensajes),
     )
     payload = construir_payload(agente, solicitud)
+    payload.pop("proyecto", None)
     skills = _preparar_skills(payload, agente.get("skills"))
     codigo = CODE_SEARCH_ENABLED if skills and (
         SKILLS_TOOL_FILTER_ENABLED or (
             SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values())
         )
     ) else _usar_busqueda_codigo(payload)
-    _agregar_herramienta_busqueda(payload, skills, codigo)
+    _agregar_herramienta_busqueda(payload, skills, codigo, catalogo)
     if type(payload.get("n")) is int and payload["n"] > 1 and payload.get("tools"):
         raise HTTPException(
             status_code=400,
             detail="No se admiten multiples respuestas (n > 1) cuando hay herramientas habilitadas.",
         )
-    control = _ControlHerramientas(payload, skills)
+    control = _ControlHerramientas(payload, skills, catalogo, proyecto)
     _inyectar_herramientas(payload, skills, codigo)
     contexto = _contexto_por_slot(agente)
 
