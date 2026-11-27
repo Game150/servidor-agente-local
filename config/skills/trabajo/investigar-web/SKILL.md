@@ -5,6 +5,7 @@ triggers: ["investiga", "busca en la web", "busca en internet", "fuentes web", "
 prioridad: 2
 modo: lectura
 herramientas: [buscar_en_web]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: [buscar_en_web]
 ---
 ## Pasos

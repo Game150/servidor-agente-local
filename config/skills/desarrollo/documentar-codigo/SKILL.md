@@ -5,6 +5,7 @@ triggers: ["documenta", "documentar", "docstring", "readme", "documentacion tecn
 prioridad: 2
 modo: escritura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo, editar_archivo]
 requiere: []
 ---
 ## Pasos

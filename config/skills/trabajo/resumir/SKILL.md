@@ -5,6 +5,7 @@ triggers: ["resum", "sintetiza", "sintesis"]
 prioridad: 1
 modo: lectura
 herramientas: []
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

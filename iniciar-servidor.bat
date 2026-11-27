@@ -17,6 +17,10 @@ echo Para detenerla, presiona Ctrl+C.
 echo Los detalles tecnicos quedan en logs\.
 echo.
 
+set "SERVIDOR_URL=http://127.0.0.1:8000"
+start "Chat - Servidor Agente Local" "%PYTHON%" "%CD%\chat.py" --esperar-servidor
+if errorlevel 1 echo No se pudo abrir la ventana del chat.
+
 "%PYTHON%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-config config\uvicorn-log.json
 set "EXIT_CODE=%ERRORLEVEL%"
 

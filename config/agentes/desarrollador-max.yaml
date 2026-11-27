@@ -6,6 +6,7 @@ descripcion: Asistente de desarrollo con Qwen3-8B-UD-Q4_K_XL para generar, corre
 modelo: Qwen3-8B-UD-Q4_K_XL
 perfil_prompt: desarrollo
 skills: desarrollo
+editar_archivos: true
 
 system_prompt: |
   En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se

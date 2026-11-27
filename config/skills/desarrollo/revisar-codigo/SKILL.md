@@ -5,6 +5,7 @@ triggers: ["revis", "code review", "diff", "audita el codigo"]
 prioridad: 2
 modo: lectura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

@@ -5,6 +5,7 @@ triggers: ["organiza tareas", "organizar tareas", "plan de tareas", "lista de ta
 prioridad: 2
 modo: lectura
 herramientas: []
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

@@ -5,6 +5,7 @@ triggers: ["redacta un documento", "redactar documento", "redacta un informe", "
 prioridad: 2
 modo: lectura
 herramientas: []
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

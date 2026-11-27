@@ -5,7 +5,8 @@ from app.servicios.prompts import PERFILES_PROMPT
 
 CAMPOS_TEXTO = ("id", "nombre", "descripcion", "modelo")
 CAMPOS_PERMITIDOS = {
-    *CAMPOS_TEXTO, "system_prompt", "perfil_prompt", "parametros", "forzar_parametros", "motor", "skills"
+    *CAMPOS_TEXTO, "system_prompt", "perfil_prompt", "parametros", "forzar_parametros", "motor", "skills",
+    "editar_archivos",
 }
 
 # Parámetros de muestreo por defecto. Cualquier otro parámetro que acepte
@@ -216,6 +217,10 @@ def _validar_agente(bruto, archivo: str) -> dict:
     if grupo_skills != [] and grupo_skills not in ("desarrollo", "trabajo"):
         raise _fallo(archivo, "'skills' debe ser desarrollo, trabajo o []")
 
+    editar_archivos = bruto.get("editar_archivos", False)
+    if not isinstance(editar_archivos, bool) or (editar_archivos and perfil_prompt != "desarrollo"):
+        raise _fallo(archivo, "'editar_archivos' solo puede habilitarse para el perfil desarrollo")
+
     parametros = _validar_parametros(bruto.get("parametros"), archivo)
     forzar_parametros = bruto.get("forzar_parametros", [])
     parametros_configurables = set(parametros) - {"forzar"}
@@ -237,6 +242,7 @@ def _validar_agente(bruto, archivo: str) -> dict:
         "system_prompt": system_prompt,
         "perfil_prompt": perfil_prompt,
         "skills": grupo_skills,
+        "editar_archivos": editar_archivos,
         "parametros": parametros,
         "forzar_parametros": forzar_parametros,
         "motor": _validar_motor(bruto.get("motor"), archivo),

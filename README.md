@@ -93,7 +93,9 @@ No hace falta activar el entorno virtual.
 
 ### 5. Arranca el servidor
 
-Haz doble clic en `iniciar-servidor.bat`, o ejecuta desde PowerShell:
+Haz doble clic en `iniciar-servidor.bat`: el servidor y el chat se abrirán en ventanas separadas. El chat espera a que la API esté lista y usa la `API_KEY` del `.env` si está configurada.
+
+Para arrancar solo el servidor desde PowerShell:
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -207,7 +209,15 @@ proyectos:
 
 Puedes cambiar la ubicación con `PROYECTOS_PATH` en `.env`. Sin este archivo se conserva el comportamiento de `CODE_SEARCH_WORKSPACE`. Para reutilizar el índice existente, configura como predeterminado el mismo workspace anterior: su índice permanece en `LOG_DIR/indices`. Los demás se guardan en subcarpetas propias.
 
-`GET /proyectos` devuelve los nombres y el predeterminado. En `POST /v1/chat/completions`, el campo opcional `proyecto` selecciona el proyecto de la conversación; en `chat.py` usa `/proyecto`. La herramienta `buscar_codigo` también puede seleccionar un nombre de la lista; nunca recibe una ruta. La búsqueda no indexa proyectos automáticamente.
+`GET /proyectos` devuelve los nombres y el predeterminado. En `POST /v1/chat/completions`, el campo opcional `proyecto` selecciona el proyecto de la conversación; en `chat.py` usa `/proyecto` o `/proyecto nombre`. El nombre debe figurar en el catálogo, no puede ser una ruta. La herramienta `buscar_codigo` también puede seleccionar un nombre de la lista; nunca recibe una ruta. La búsqueda no indexa proyectos automáticamente.
+
+El CLI muestra el razonamiento recibido, el tiempo de respuesta, la espera hasta el primer contenido y, si el motor la informa, la velocidad de generación en tokens por segundo. Usa `/ayuda` para ver sus comandos y `NO_COLOR=1` para desactivar los colores.
+
+Con una API local y un proyecto configurado, el chat puede usar `listar_archivos`, `buscar_texto` y `leer_archivo` sin indexar. Solo los agentes con `editar_archivos: true` pueden proponer `editar_archivo`; los desarrolladores incluidos lo tienen habilitado. Cada edición muestra un diff y requiere confirmación. Las skills de lectura bloquean la edición.
+
+Las herramientas se ejecutan en el proceso del chat, no en la API. Aceptan únicamente rutas relativas del proyecto, rechazan enlaces, puntos de unión y archivos con enlaces físicos múltiples, y excluyen `.env`, claves y algunos directorios sensibles. La búsqueda y las respuestas están acotadas. **Estas exclusiones no detectan todos los secretos**; revisa el contenido de los proyectos que habilites. Las herramientas de archivos se desactivan si la API no es local.
+
+El campo opcional `herramientas_chat` de la solicitud habilita el protocolo para el chat, pero no identifica al cliente: otro cliente puede imitarlo. La API devuelve las llamadas al cliente y no puede controlar lo que ese cliente ejecute. Los clientes que no lo solicitan conservan su comportamiento.
 
 Para indexar explícitamente otro proyecto, con la API de embeddings ejecutándose, usa el script MCP existente:
 
@@ -280,6 +290,7 @@ triggers: ["revis", "code review"]
 prioridad: 2
 modo: lectura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos
@@ -294,6 +305,8 @@ Archivo — problema — corrección.
 
 `modo` es `lectura` o `escritura`. `herramientas` es la lista blanca y `[]` no permite ninguna. `requiere` debe ser un subconjunto de esa lista: si una herramienta requerida no está habilitada, la skill no se selecciona. Se reconocen los nombres `buscar_en_web`, `buscar_codigo`, `indexar_proyecto` y `leer_lineas`; actualmente las herramientas controladas directamente por la API son las tres primeras. `leer_lineas` pertenece al MCP separado, no a la API.
 
+`herramientas_chat` es una lista opcional e independiente para las herramientas locales del chat. Si falta, la skill no permite ninguna de ellas. Una skill de lectura no puede declarar `editar_archivo`.
+
 También se pueden elegir hasta dos nombres explícitos del grupo activo con el campo adicional `skills`:
 
 ```json
@@ -306,7 +319,7 @@ También se pueden elegir hasta dos nombres explícitos del grupo activo con el 
 
 El catálogo se guarda en caché y se recarga al cambiar sus archivos. Al arrancar y recargar se advierte sobre frontmatter inválido, herramientas desconocidas y triggers duplicados; las skills inválidas se omiten. El log de cada solicitud indica las skills activas y sus puntajes. Instala solo instrucciones de confianza; no se ejecutan scripts adjuntos.
 
-Con skills activas, la API ofrece únicamente la unión de sus listas blancas. Si alguna es de lectura, prevalece la lectura y se bloquea también `indexar_proyecto` de forma conservadora; una auditoría o revisión de interfaz activa lectura para `diseno-frontend`. Si `tool_choice` obliga a usar una herramienta excluida, la solicitud devuelve HTTP 400. La API no puede comprobar los efectos de funciones arbitrarias del cliente: mientras estén activas estas restricciones no las ofrece ni las devuelve. Por tanto, las skills de escritura no proporcionan por sí mismas herramientas de edición o terminal; hay que desactivar las restricciones si se desea delegar esas acciones al cliente, con la consiguiente pérdida de garantías.
+Con skills activas, la API ofrece únicamente la unión de sus listas blancas. Si alguna es de lectura, prevalece la lectura y se bloquea también `indexar_proyecto` de forma conservadora; una auditoría o revisión de interfaz activa lectura para `diseno-frontend`. Si `tool_choice` obliga a usar una herramienta excluida, la solicitud devuelve HTTP 400. La API no puede comprobar los efectos de funciones arbitrarias del cliente y normalmente no las ofrece con restricciones activas. La excepción explícita `herramientas_chat` devuelve al cliente únicamente las herramientas declaradas para el chat; su ejecución y garantías dependen de ese cliente.
 
 Por defecto, el límite es de 12 llamadas: al llegar a él el modelo recibe un aviso y debe responder sin más herramientas. La segunda llamada idéntica recibe un aviso; la tercera corta el uso de herramientas. La API cuenta las llamadas de la solicitud actual y las incluidas en el historial del turno. El cliente debe reenviar las llamadas del asistente para contabilizarlas en solicitudes posteriores. Las vueltas internas anteriores no siempre aparecen en el historial del cliente, por lo que el contador puede reiniciarse parcialmente entre solicitudes. La API tampoco puede controlar herramientas ejecutadas fuera de ella. Se pueden configurar en `.env` y requieren reinicio:
 

@@ -5,6 +5,7 @@ triggers: ["extrae datos", "extraer datos", "extrae los datos", "convierte a jso
 prioridad: 2
 modo: lectura
 herramientas: []
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

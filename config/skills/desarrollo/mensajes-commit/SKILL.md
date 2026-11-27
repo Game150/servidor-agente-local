@@ -5,6 +5,7 @@ triggers: ["commit", "mensaje de confirmacion", "mensaje de cambios"]
 prioridad: 2
 modo: lectura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

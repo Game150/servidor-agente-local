@@ -47,6 +47,7 @@ from app.nucleo.config import (
 from app.nucleo.registro import solicitud_id, solicitud_inicio
 from app.servicios.busqueda import buscar_en_searxng
 from app.servicios.coordinador import Coordinador
+from app.servicios.herramientas_chat import HERRAMIENTAS as HERRAMIENTAS_CHAT, herramientas_permitidas
 from app.servicios.indice_codigo import IndiceCodigo, MAX_FRAGMENTO, MAX_RESULTADOS
 from app.servicios.motor_inferencia import MotorInferencia, motor
 from app.servicios.payload import _texto, construir_payload
@@ -568,7 +569,7 @@ def _error_motor(codigo: int, cuerpo: bytes) -> JSONResponse:
 
 def _agregar_herramienta_busqueda(
     payload: dict, skills: dict | None = None, codigo: bool = False,
-    catalogo: CatalogoProyectos | None = None,
+    catalogo: CatalogoProyectos | None = None, externas_chat: frozenset[str] = frozenset(),
 ) -> None:
     restringidas = bool(skills) and (
         SKILLS_TOOL_FILTER_ENABLED
@@ -586,6 +587,9 @@ def _agregar_herramienta_busqueda(
             raise HTTPException(status_code=400, detail="Cada elemento de tools debe ser un objeto.")
 
         funcion = herramienta.get("function")
+
+        if externas_chat and isinstance(funcion, dict) and funcion.get("name") in HERRAMIENTAS_CHAT:
+            raise HTTPException(status_code=400, detail="Los nombres de herramientas del chat están reservados.")
 
         if not restringidas and isinstance(funcion, dict) and (
             (WEB_SEARCH_ENABLED and funcion.get("name") == "buscar_en_web")
@@ -624,13 +628,14 @@ def _agregar_herramienta_busqueda(
         nombre_forzado = eleccion.get("function", {}).get("name") if isinstance(eleccion, dict) and isinstance(
             eleccion.get("function"), dict
         ) else None
-        disponibles = {herramienta["function"]["name"] for herramienta in internas}
+        disponibles = {herramienta["function"]["name"] for herramienta in internas} | externas_chat
         if (nombre_forzado and nombre_forzado not in disponibles) or (
             eleccion == "required" and not disponibles
         ):
             raise HTTPException(status_code=400, detail="tool_choice exige una herramienta no permitida por las skills.")
-    if herramientas or internas:
-        payload["tools"] = [*herramientas, *internas]
+    locales = [HERRAMIENTAS_CHAT[nombre] for nombre in HERRAMIENTAS_CHAT if nombre in externas_chat]
+    if herramientas or internas or locales:
+        payload["tools"] = [*herramientas, *internas, *locales]
     else:
         payload.pop("tools", None)
         if skills:
@@ -748,8 +753,11 @@ def _inyectar_herramientas(payload: dict, skills: dict, codigo: bool = False) ->
     payload["messages"][i] = {**mensaje, "content": nuevo}
 
 
-def _es_herramienta_interna(llamada: dict, skills: dict, codigo: bool = False) -> bool:
+def _es_herramienta_interna(llamada: dict, skills: dict, codigo: bool = False,
+                            externas_chat: frozenset[str] = frozenset()) -> bool:
     funcion = llamada.get("function")
+    if isinstance(funcion, dict) and funcion.get("name") in externas_chat:
+        return False
     return isinstance(funcion, dict) and (
         (WEB_SEARCH_ENABLED and funcion.get("name") == "buscar_en_web")
         or (
@@ -1038,11 +1046,12 @@ async def _ejecutar_herramientas(
 
 class _ControlHerramientas:
     def __init__(self, payload: dict, skills: dict, catalogo: CatalogoProyectos | None = None,
-                 proyecto: str | None = None):
+                 proyecto: str | None = None, externas_chat: frozenset[str] = frozenset()):
         self.payload = payload
         self.skills = skills
         self.catalogo = catalogo
         self.proyecto = proyecto
+        self.externas_chat = externas_chat
         self.total = 0
         self.repeticiones = {}
         self.cortado = False
@@ -1101,7 +1110,9 @@ class _ControlHerramientas:
             return False
         externas = [
             llamada for llamada in llamadas
-            if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, self.skills, codigo))
+            if not (isinstance(llamada, dict) and _es_herramienta_interna(
+                llamada, self.skills, codigo, self.externas_chat
+            ))
         ]
         if not externas:
             return False
@@ -1164,11 +1175,11 @@ class _ControlHerramientas:
                 self.cortado = True
             elif TOOL_REPEAT_DETECTION_ENABLED and cantidad == 2:
                 resultado = "Ya hiciste esta llamada, cambia de método."
-            elif lectura and nombre not in ("buscar_en_web", "buscar_codigo"):
+            elif lectura and nombre not in ("buscar_en_web", "buscar_codigo") and nombre not in self.externas_chat:
                 resultado = "Error: herramienta bloqueada en modo lectura."
             elif self.skills and (SKILLS_TOOL_FILTER_ENABLED or lectura) and nombre not in declaradas:
                 resultado = "Error: herramienta no permitida para las skills activas."
-            elif not _es_herramienta_interna(llamada, self.skills, codigo):
+            elif not _es_herramienta_interna(llamada, self.skills, codigo, self.externas_chat):
                 resultado = "No ejecutada: otra llamada del lote fue bloqueada; vuelve a solicitarla."
             else:
                 resultado = (await _ejecutar_herramientas(
@@ -1501,7 +1512,9 @@ async def _completar_sin_stream(
         if elecciones[0].get("finish_reason") in ("length", "content_filter"):
             propias = [
                 llamada for llamada in tool_calls
-                if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, skills, busqueda_codigo))
+                if not (isinstance(llamada, dict) and _es_herramienta_interna(
+                    llamada, skills, busqueda_codigo, control.externas_chat
+                ))
             ]
             if propias:
                 mensaje["tool_calls"] = propias
@@ -1517,7 +1530,7 @@ async def _completar_sin_stream(
         hay_externas = any(
             not isinstance(llamada, dict)
             or llamada.get("type") != "function"
-            or not _es_herramienta_interna(llamada, skills, busqueda_codigo)
+            or not _es_herramienta_interna(llamada, skills, busqueda_codigo, control.externas_chat)
             for llamada in tool_calls
         )
         if hay_externas and not control.interceptar_externas(tool_calls, busqueda_codigo):
@@ -1525,7 +1538,9 @@ async def _completar_sin_stream(
             # Mezcla de herramientas del cliente e internas: el cliente solo recibe las suyas.
             propias = [
                 llamada for llamada in tool_calls
-                if not (isinstance(llamada, dict) and _es_herramienta_interna(llamada, skills, busqueda_codigo))
+                if not (isinstance(llamada, dict) and _es_herramienta_interna(
+                    llamada, skills, busqueda_codigo, control.externas_chat
+                ))
             ]
             if propias and len(propias) != len(tool_calls):
                 logger.warning(
@@ -1763,7 +1778,9 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
         return
 
     if estado.get("motivo") == "tool_calls" and llamadas and all(
-        _es_herramienta_interna(llamada, estado.get("skills", {}), estado.get("codigo", False))
+        _es_herramienta_interna(
+            llamada, estado.get("skills", {}), estado.get("codigo", False), estado["control"].externas_chat
+        )
         for llamada in llamadas
     ):
         estado["llamadas_internas"] = llamadas
@@ -1776,7 +1793,9 @@ async def _iterar_eventos_stream(respuesta: httpx.Response, estado: dict):
     skills_activas = estado.get("skills", {})
     internas = {
         indice for indice in estado["llamadas"]
-        if _es_herramienta_interna(estado["llamadas"][indice], skills_activas, estado.get("codigo", False))
+        if _es_herramienta_interna(
+            estado["llamadas"][indice], skills_activas, estado.get("codigo", False), estado["control"].externas_chat
+        )
     }
     if internas and len(internas) < len(llamadas) and estado.get("motivo") == "tool_calls":
         logger.warning("Se omitieron herramientas internas mezcladas con herramientas del cliente.")
@@ -2147,6 +2166,9 @@ async def _completar_con_stream(
 
 @protegido.post("/v1/chat/completions")
 async def completar_chat(request: Request, solicitud: dict):
+    chat_local = solicitud.get("herramientas_chat", False)
+    if not isinstance(chat_local, bool):
+        raise HTTPException(status_code=400, detail="herramientas_chat debe ser booleano.")
     catalogo = _catalogo_proyectos()
     proyecto = None
     if "proyecto" in solicitud:
@@ -2186,19 +2208,21 @@ async def completar_chat(request: Request, solicitud: dict):
     )
     payload = construir_payload(agente, solicitud)
     payload.pop("proyecto", None)
+    payload.pop("herramientas_chat", None)
     skills = _preparar_skills(payload, agente.get("skills"))
     codigo = CODE_SEARCH_ENABLED if skills and (
         SKILLS_TOOL_FILTER_ENABLED or (
             SKILLS_READ_ONLY_ENABLED and any(skill["modo"] == "lectura" for skill in skills.values())
         )
     ) else _usar_busqueda_codigo(payload)
-    _agregar_herramienta_busqueda(payload, skills, codigo, catalogo)
+    externas_chat = herramientas_permitidas(skills, agente.get("editar_archivos", False)) if chat_local else frozenset()
+    _agregar_herramienta_busqueda(payload, skills, codigo, catalogo, externas_chat)
     if type(payload.get("n")) is int and payload["n"] > 1 and payload.get("tools"):
         raise HTTPException(
             status_code=400,
             detail="No se admiten multiples respuestas (n > 1) cuando hay herramientas habilitadas.",
         )
-    control = _ControlHerramientas(payload, skills, catalogo, proyecto)
+    control = _ControlHerramientas(payload, skills, catalogo, proyecto, externas_chat)
     _inyectar_herramientas(payload, skills, codigo)
     contexto = _contexto_por_slot(agente)
 

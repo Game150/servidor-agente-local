@@ -5,6 +5,7 @@ import unicodedata
 import yaml
 
 from app.nucleo.config import SKILLS_DIR
+from app.servicios.herramientas_chat import HERRAMIENTAS
 
 MAX_SKILLS = 50
 MAX_BYTES_SKILL = 32_000
@@ -50,7 +51,7 @@ def _cargar_skill(ruta) -> dict:
         raise ValueError("El frontmatter YAML no está cerrado.")
     meta = yaml.safe_load("\n".join(partes[1:fin]))
     campos = {"name", "description", "triggers", "prioridad", "modo", "herramientas", "requiere"}
-    if not isinstance(meta, dict) or set(meta) != campos:
+    if not isinstance(meta, dict) or not campos.issubset(meta) or set(meta) - campos - {"herramientas_chat"}:
         raise ValueError("El frontmatter debe contener exactamente los campos requeridos.")
     nombre = meta["name"]
     if not isinstance(nombre, str) or len(nombre) > 64 or not NOMBRE_SKILL.fullmatch(nombre) or nombre != ruta.parent.name:
@@ -70,6 +71,11 @@ def _cargar_skill(ruta) -> dict:
         raise ValueError("modo debe ser lectura o escritura.")
     herramientas = _lista_textos(meta["herramientas"], "herramientas")
     requiere = _lista_textos(meta["requiere"], "requiere")
+    herramientas_chat = _lista_textos(meta.get("herramientas_chat", []), "herramientas_chat")
+    if set(herramientas_chat) - set(HERRAMIENTAS):
+        raise ValueError("Herramientas de chat inexistentes: " + ", ".join(sorted(set(herramientas_chat) - set(HERRAMIENTAS))))
+    if meta["modo"] == "lectura" and "editar_archivo" in herramientas_chat:
+        raise ValueError("Una skill de lectura no puede permitir editar_archivo.")
     desconocidas = (set(herramientas) | set(requiere)) - HERRAMIENTAS_CONOCIDAS
     if desconocidas:
         raise ValueError("Herramientas inexistentes: " + ", ".join(sorted(desconocidas)))
@@ -78,7 +84,7 @@ def _cargar_skill(ruta) -> dict:
     return {
         "description": descripcion.strip(), "content": instrucciones,
         "triggers": triggers, "prioridad": meta["prioridad"], "modo": meta["modo"],
-        "herramientas": herramientas, "requiere": requiere,
+        "herramientas": herramientas, "requiere": requiere, "herramientas_chat": herramientas_chat,
     }
 
 

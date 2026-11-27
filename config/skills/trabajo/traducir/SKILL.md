@@ -5,6 +5,7 @@ triggers: ["tradu", "traduccion", "pasa al ingles", "pasa al español"]
 prioridad: 2
 modo: lectura
 herramientas: []
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo]
 requiere: []
 ---
 ## Pasos

@@ -5,6 +5,7 @@ triggers: ["interfaz", "frontend", "diseño visual", "accesibilidad", "auditorí
 prioridad: 1
 modo: escritura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo, editar_archivo]
 requiere: []
 ---
 ## Pasos

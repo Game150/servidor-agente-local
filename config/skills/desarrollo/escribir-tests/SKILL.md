@@ -5,6 +5,7 @@ triggers: ["test", "tests", "prueba unitaria", "pruebas unitarias", "pytest"]
 prioridad: 2
 modo: escritura
 herramientas: [buscar_codigo]
+herramientas_chat: [listar_archivos, buscar_texto, leer_archivo, editar_archivo]
 requiere: []
 ---
 ## Pasos
