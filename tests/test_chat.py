@@ -1,16 +1,17 @@
 import json
+import io
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
 import pytest
+from rich.console import Console
 
 import chat
 from app.nucleo import config
 
 
 def test_streaming_muestra_razonamiento_y_conserva_proyecto(monkeypatch, capsys):
-    monkeypatch.setattr(chat, "COLOR", False)
     tiempos = iter([0.0, 1.0, 3.0])
     monkeypatch.setattr(chat, "time", SimpleNamespace(monotonic=lambda: next(tiempos)))
     peticiones = []
@@ -37,22 +38,57 @@ def test_streaming_muestra_razonamiento_y_conserva_proyecto(monkeypatch, capsys)
     assert "\033[" not in salida
 
 
-def test_codigo_coloreado_con_delimitadores_divididos(monkeypatch, capsys):
-    monkeypatch.setattr(chat, "COLOR", True)
+def test_codigo_markdown_con_delimitadores_divididos(monkeypatch):
+    salida = io.StringIO()
+    monkeypatch.setattr(chat, "console", Console(file=salida, force_terminal=True, width=80))
     pantalla = chat.Pantalla()
     pantalla.escribir("antes\n``")
     pantalla.escribir("`python\nprint")
     pantalla.escribir("(1)\n```\ndespues")
-    salida = capsys.readouterr().out
-    assert "\033[36mprint\033[0m" in salida
-    assert "\033[36m(1)\033[0m" in salida
-    assert salida.endswith("\ndespues")
+    pantalla.detener()
+    assert "print" in salida.getvalue()
+    assert "despues" in salida.getvalue()
+    assert "\033[" in salida.getvalue()
+
+
+def test_streaming_no_terminal_no_espera_al_final(monkeypatch):
+    salida = io.StringIO()
+    monkeypatch.setattr(chat, "console", Console(file=salida, force_terminal=False))
+    pantalla = chat.Pantalla()
+    pantalla.escribir("Hola")
+    assert salida.getvalue() == "Hola"
+    pantalla.escribir(" mundo")
+    pantalla.detener()
+    assert salida.getvalue() == "Hola mundo"
+
+
+def test_stream_http_muestra_fragmentos_antes_del_final(monkeypatch):
+    salida = io.StringIO()
+    monkeypatch.setattr(chat, "console", Console(file=salida, force_terminal=False))
+
+    class Flujo(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"primero"}}]}\n\n'
+            assert "primero" in salida.getvalue()
+            yield b'data: {"choices":[{"delta":{"content":" segundo"},"finish_reason":"stop"}]}\n\n'
+            assert "primero segundo" in salida.getvalue()
+            yield b"data: [DONE]\n\n"
+
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Flujo()))) as cliente:
+        assert chat.responder(cliente, "agente", []) == "primero segundo"
+
+
+def test_confirmacion_muestra_opciones_literalmente(monkeypatch):
+    salida = io.StringIO()
+    monkeypatch.setattr(chat, "console", Console(file=salida, force_terminal=False))
+    monkeypatch.setattr("builtins.input", lambda *args: "s")
+    assert chat._confirmar_edicion("archivo.py", "-antes\n+despues")
+    assert "[s/N]" in salida.getvalue()
 
 
 def test_error_http_detiene_espera(monkeypatch, capsys):
     espera = Mock()
     monkeypatch.setattr(chat, "Espera", lambda texto: espera)
-    monkeypatch.setattr(chat, "COLOR", False)
     transporte = httpx.MockTransport(lambda request: httpx.Response(503, text="no disponible"))
     with httpx.Client(transport=transporte) as cliente:
         assert chat.responder(cliente, "agente", []) == ""
@@ -62,7 +98,6 @@ def test_error_http_detiene_espera(monkeypatch, capsys):
 
 
 def test_error_sse_no_guarda_respuesta_parcial(monkeypatch, capsys):
-    monkeypatch.setattr(chat, "COLOR", False)
     datos = (
         'data: {"choices":[{"delta":{"content":"parcial"}}]}\n\n'
         'data: {"error":{"message":"motor interrumpido"}}\n\n'
@@ -75,7 +110,6 @@ def test_error_sse_no_guarda_respuesta_parcial(monkeypatch, capsys):
 
 
 def test_stream_sin_terminar_se_informa(monkeypatch, capsys):
-    monkeypatch.setattr(chat, "COLOR", False)
     datos = 'data: {"choices":[{"delta":{"content":"parcial"}}]}\n\n'
     transporte = httpx.MockTransport(lambda request: httpx.Response(200, text=datos))
     with httpx.Client(transport=transporte) as cliente:
@@ -84,7 +118,6 @@ def test_stream_sin_terminar_se_informa(monkeypatch, capsys):
 
 
 def test_limite_sin_respuesta_final_se_informa(monkeypatch, capsys):
-    monkeypatch.setattr(chat, "COLOR", False)
     datos = (
         'data: {"choices":[{"delta":{"reasoning_content":"pensando"}}]}\n\n'
         'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
@@ -100,22 +133,20 @@ def test_limite_sin_respuesta_final_se_informa(monkeypatch, capsys):
 
 def test_ayuda_y_seleccion_de_proyecto(monkeypatch, capsys):
     monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
-    monkeypatch.setattr(chat, "COLOR", False)
     monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
     monkeypatch.setattr(chat, "elegir_proyecto", lambda cliente: "dos")
     monkeypatch.setattr(chat, "preparar_herramientas", lambda cliente, agente, proyecto: None)
     responder = Mock(return_value="respuesta")
     monkeypatch.setattr(chat, "responder", responder)
     entradas = iter(["/proyecto", "/ayuda", "hola", "/salir"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(entradas))
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
     chat.main()
     assert responder.call_args.args[3] == "dos"
-    assert "/proyecto cambia de proyecto" in capsys.readouterr().out
+    assert "/proyecto cambia de proyecto" in " ".join(capsys.readouterr().out.split())
 
 
 def test_comando_rechaza_rutas_y_acepta_solo_nombres(monkeypatch, capsys):
     monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
-    monkeypatch.setattr(chat, "COLOR", False)
     monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
     monkeypatch.setattr(chat, "preparar_herramientas", lambda cliente, agente, proyecto: None)
     responder = Mock(return_value="respuesta")
@@ -126,7 +157,7 @@ def test_comando_rechaza_rutas_y_acepta_solo_nombres(monkeypatch, capsys):
     cliente = httpx.Client(transport=transporte)
     monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
     entradas = iter([r"/proyecto M:\minecraft-servers", "/proyecto minecraft", "hola", "/salir"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(entradas))
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
     chat.main()
     responder.assert_called_once()
     assert responder.call_args.args[3] == "minecraft"
@@ -176,7 +207,7 @@ def test_arranque_local_usa_clave_del_servidor(monkeypatch):
     monkeypatch.setattr(chat, "esperar_api", esperar)
     elegir = Mock(return_value="agente")
     monkeypatch.setattr(chat, "elegir_agente", elegir)
-    monkeypatch.setattr("builtins.input", lambda prompt: "/salir")
+    monkeypatch.setattr("builtins.input", lambda *args: "/salir")
     chat.main(esperar_servidor=True)
     esperar.assert_called_once()
     elegir.assert_called_once()

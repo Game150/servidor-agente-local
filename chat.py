@@ -4,114 +4,118 @@ import math
 import os
 import re
 import sys
-import threading
 import time
 from urllib.parse import quote, urlsplit
 
 import httpx
 import yaml
+from rich.console import Console
+from rich.live import Live
+from rich.markdown import Markdown
+from rich.markup import escape
+from rich.panel import Panel
+from rich.text import Text
+
+console = Console(no_color=bool(os.environ.get("NO_COLOR")))
 
 URL = os.environ.get("SERVIDOR_URL", "http://127.0.0.1:8000").rstrip("/")
 KEY = os.environ.get("API_KEY", "")
 CABECERAS = {"Authorization": f"Bearer {KEY}"} if KEY else {}
-COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 TENUE, CIAN, VERDE, ROJO, MAGENTA = "2", "36", "32", "31", "1;35"
-CUADROS = "|/-\\"
+ESTILOS = {
+    "2": "dim",
+    "36": "cyan",
+    "32": "green",
+    "31": "red",
+    "1;35": "bold magenta",
+    "1;36": "bold cyan",
+    "1;32": "bold green",
+}
 
 
 def c(codigo, texto):
-    return f"\033[{codigo}m{texto}\033[0m" if COLOR else texto
+    """Devuelve texto con estilo Rich y escapa el contenido externo."""
+    estilo = ESTILOS.get(codigo)
+    contenido = escape(str(texto))
+    return f"[{estilo}]{contenido}[/]" if estilo else contenido
 
 
 def configurar_terminal():
-    global COLOR
+    """Configura UTF-8; Rich detecta automáticamente las capacidades de terminal."""
     for flujo in (sys.stdout, sys.stderr):
         if hasattr(flujo, "reconfigure"):
             try:
                 flujo.reconfigure(encoding="utf-8")
             except (OSError, ValueError) as error:
                 print(f"No se pudo configurar UTF-8: {error}", file=sys.stderr)
-    if os.name == "nt" and COLOR:
-        import ctypes
-        import msvcrt
-
-        try:
-            consola = msvcrt.get_osfhandle(sys.stdout.fileno())
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            modo = ctypes.c_uint()
-            kernel.GetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
-            kernel.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-            if not kernel.GetConsoleMode(consola, ctypes.byref(modo)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            if not kernel.SetConsoleMode(consola, modo.value | 0x0004):
-                raise ctypes.WinError(ctypes.get_last_error())
-        except (OSError, ValueError) as error:
-            COLOR = False
-            print(f"No se pudieron activar los colores: {error}", file=sys.stderr)
 
 
 class Espera:
-    """Muestra una animación hasta recibir contenido."""
+    """Indicador de espera gestionado por Rich."""
 
     def __init__(self, texto):
-        self.texto = texto
-        self.parar = threading.Event()
-        self.hilo = threading.Thread(target=self._girar, daemon=True)
-
-    def _girar(self):
-        i = 0
-        while not self.parar.is_set():
-            if COLOR:
-                cuadro = CUADROS[i % len(CUADROS)]
-                print("\r" + c(TENUE, cuadro + " " + self.texto), end="", flush=True)
-            i += 1
-            self.parar.wait(0.12)
+        self.estado = console.status(texto, spinner="dots", spinner_style="dim")
 
     def iniciar(self):
-        self.hilo.start()
+        self.estado.start()
 
     def detener(self):
-        if not self.parar.is_set():
-            self.parar.set()
-            self.hilo.join()
-            if COLOR:
-                print("\r\033[K", end="", flush=True)
+        self.estado.stop()
 
 
 class Pantalla:
-    """Imprime el streaming y distingue los bloques de código."""
+    """Renderiza Markdown progresivamente mientras llega el streaming."""
 
     def __init__(self):
-        self.linea = ""
-        self.en_codigo = False
+        self.contenido = ""
+        self.vivo = None
 
     def escribir(self, texto):
-        partes = texto.split("\n")
-        for i, parte in enumerate(partes):
-            if parte:
-                print(c(CIAN, parte) if self.en_codigo else parte, end="", flush=True)
-                self.linea += parte
-            if i < len(partes) - 1:
-                print()
-                if self.linea.strip().startswith("```"):
-                    self.en_codigo = not self.en_codigo
-                self.linea = ""
+        if not console.is_terminal:
+            console.file.write(texto)
+            console.file.flush()
+            return
+        self.contenido += texto
+        render = Markdown(self.contenido, code_theme="monokai")
+        if self.vivo is None:
+            self.vivo = Live(
+                render,
+                console=console,
+                refresh_per_second=8,
+                vertical_overflow="crop",
+            )
+            self.vivo.start()
+        else:
+            self.vivo.update(render)
+
+    def detener(self):
+        if self.vivo is not None:
+            self.vivo.stop()
+            self.vivo = None
+            self.contenido = ""
+
 
 
 def banner(agente):
-    print(c(MAGENTA, "servidor-agente-local") + c(TENUE, "  " + URL))
-    print(c(TENUE, f"agente: {agente}   |   /nuevo  /agente  /proyecto  /ayuda  /salir"))
+    console.print(Panel.fit(
+        f"[bold magenta]servidor-agente-local[/bold magenta]\n[dim]{escape(URL)}[/dim]",
+        border_style="magenta",
+    ))
+    console.print(
+        f"[bold cyan]Agente:[/bold cyan] {escape(agente)}  "
+        "[dim]| /nuevo  /agente  /proyecto  /ayuda  /salir[/dim]"
+    )
 
 
 def elegir_agente(cliente):
     r = cliente.get(f"{URL}/v1/models", headers=CABECERAS)
     r.raise_for_status()
     ids = [m["id"] for m in r.json()["data"]]
-    print()
+    console.print()
     for i, nombre in enumerate(ids, 1):
-        print(c(VERDE, f"{i:>2}.") + " " + nombre)
+        console.print(c(VERDE, f"{i:>2}.") + " " + escape(nombre))
     while True:
-        eleccion = input(c("1;32", "\nAgente: ")).strip()
+        eleccion = console.input(c("1;32", "\nAgente: ")).strip()
         if eleccion.isdigit() and 1 <= int(eleccion) <= len(ids):
             return ids[int(eleccion) - 1]
 
@@ -122,18 +126,18 @@ def elegir_proyecto(cliente, nombre=None):
     datos = r.json()
     nombres = datos["proyectos"]
     if not nombres:
-        print("No hay proyectos configurados.")
+        console.print("No hay proyectos configurados.")
         return None
     if nombre is not None:
         if nombre in nombres:
             return nombre
-        print(f"Proyecto inválido. Usa un nombre configurado: {', '.join(nombres)}.")
+        console.print(Text(f"Proyecto inválido. Usa un nombre configurado: {', '.join(nombres)}."))
         return None
     for i, nombre in enumerate(nombres, 1):
         marca = " (predeterminado)" if nombre == datos["predeterminado"] else ""
-        print(c(VERDE, f"{i:>2}.") + f" {nombre}{marca}")
+        console.print(c(VERDE, f"{i:>2}.") + " " + escape(f"{nombre}{marca}"))
     while True:
-        eleccion = input("Proyecto (Enter cancela): ").strip()
+        eleccion = console.input("Proyecto (Enter cancela): ").strip()
         if not eleccion:
             return None
         if eleccion.isdigit() and 1 <= int(eleccion) <= len(nombres):
@@ -159,7 +163,7 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
     fallo = False
     interrumpido = False
     espera = Espera("esperando al modelo")
-    print("\n" + c("1;36", agente) + c(TENUE, ":"))
+    console.print("\n" + c("1;36", agente) + c(TENUE, ":"))
     espera.iniciar()
     try:
         with cliente.stream("POST", f"{URL}/v1/chat/completions",
@@ -167,7 +171,7 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
             if r.status_code != 200:
                 espera.detener()
                 r.read()
-                print(c(ROJO, f"Error {r.status_code}: {r.text[:300]}"))
+                console.print(c(ROJO, f"Error {r.status_code}: {r.text[:300]}"))
                 return "", "", [], None, True, False
             for linea in r.iter_lines():
                 if not linea.startswith("data:"):
@@ -180,19 +184,22 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                     evento = json.loads(dato)
                 except json.JSONDecodeError:
                     espera.detener()
-                    print(c(ROJO, "\nError: evento de streaming inválido."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: evento de streaming inválido."))
                     fallo = True
                     break
                 if not isinstance(evento, dict):
                     espera.detener()
-                    print(c(ROJO, "\nError: evento de streaming inválido."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: evento de streaming inválido."))
                     fallo = True
                     break
                 if "error" in evento:
                     espera.detener()
                     error = evento["error"]
                     detalle = error.get("message", str(error)) if isinstance(error, dict) else str(error)
-                    print(c(ROJO, f"\nError del servidor: {detalle}"))
+                    pantalla.detener()
+                    console.print(c(ROJO, f"\nError del servidor: {detalle}"))
                     fallo = True
                     break
                 tiempos = evento.get("timings")
@@ -205,14 +212,16 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                     continue
                 if not isinstance(elecciones, list) or not elecciones or not isinstance(elecciones[0], dict):
                     espera.detener()
-                    print(c(ROJO, "\nError: evento de streaming inválido."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: evento de streaming inválido."))
                     fallo = True
                     break
                 eleccion = elecciones[0]
                 delta = eleccion.get("delta")
                 if not isinstance(delta, dict):
                     espera.detener()
-                    print(c(ROJO, "\nError: evento de streaming inválido."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: evento de streaming inválido."))
                     fallo = True
                     break
                 if eleccion.get("finish_reason") is not None:
@@ -220,7 +229,8 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                 fragmentos_llamadas = delta.get("tool_calls", [])
                 if not isinstance(fragmentos_llamadas, list):
                     espera.detener()
-                    print(c(ROJO, "\nError: llamadas de herramientas inválidas."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: llamadas de herramientas inválidas."))
                     fallo = True
                     break
                 for fragmento in fragmentos_llamadas:
@@ -248,7 +258,8 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                         break
                 if fallo:
                     espera.detener()
-                    print(c(ROJO, "\nError: llamadas de herramientas inválidas."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: llamadas de herramientas inválidas."))
                     break
                 razon = delta.get("reasoning_content")
                 parte = delta.get("content")
@@ -256,7 +267,8 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                     parte is not None and not isinstance(parte, str)
                 ):
                     espera.detener()
-                    print(c(ROJO, "\nError: contenido de streaming inválido."))
+                    pantalla.detener()
+                    console.print(c(ROJO, "\nError: contenido de streaming inválido."))
                     fallo = True
                     break
                 if razon or parte:
@@ -266,44 +278,49 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                 if razon:
                     razonamiento += razon
                     if not pensando:
-                        print(c(TENUE, "[pensando]"))
+                        pantalla.detener()
+                        console.print(c(TENUE, "[pensando]"))
                         pensando = True
-                    print(c(TENUE, razon), end="", flush=True)
+                    console.print(Text(razon, style="dim"), end="", soft_wrap=True)
+                    console.file.flush()
                 if parte:
                     if pensando:
-                        print("\n")
+                        console.print("\n")
                         pensando = False
                     pantalla.escribir(parte)
                     texto += parte
     except KeyboardInterrupt:
         interrumpido = True
         espera.detener()
-        print(c(TENUE, "\n[cortado]"), end="")
+        pantalla.detener()
+        console.print(c(TENUE, "\n[cortado]"), end="")
     except httpx.HTTPError as e:
         fallo = True
         espera.detener()
-        print(c(ROJO, f"\nError de conexión: {e}"), end="")
+        pantalla.detener()
+        console.print(c(ROJO, f"\nError de conexión: {e}"), end="")
     finally:
         espera.detener()
-    print()
+        pantalla.detener()
+    console.print()
     if not terminado and not fallo and not interrumpido:
-        print(c(ROJO, "Error: el servidor cerró el streaming sin finalizar."))
+        console.print(c(ROJO, "Error: el servidor cerró el streaming sin finalizar."))
         fallo = True
     if motivo == "length":
-        print(c(TENUE, "[respuesta cortada por el límite de tokens]"))
+        console.print(c(TENUE, "[respuesta cortada por el límite de tokens]"))
     if terminado and not fallo and not texto and not llamadas:
-        print(c(TENUE, "[no se recibió una respuesta final]"))
+        console.print(c(TENUE, "[no se recibió una respuesta final]"))
     fin = time.monotonic()
     extra = f"  primer contenido: {primer_fragmento - inicio:.1f} s" if primer_fragmento is not None else ""
     if velocidad_motor is not None:
         extra += f"  motor: {velocidad_motor:.1f} tok/s"
-    print(c(TENUE, f"{fin - inicio:.1f} s{extra}"))
+    console.print(c(TENUE, f"{fin - inicio:.1f} s{extra}"))
     return texto, razonamiento, [llamadas[i] for i in sorted(llamadas)], motivo, fallo, interrumpido
 
 
 def preparar_herramientas(cliente, agente, proyecto):
     if urlsplit(URL).hostname not in ("localhost", "127.0.0.1", "::1"):
-        print("Herramientas de archivos desactivadas: la API no es local.")
+        console.print("Herramientas de archivos desactivadas: la API no es local.")
         return None
 
     from app.nucleo.config import CODE_SEARCH_WORKSPACE, PROYECTOS_PATH
@@ -312,7 +329,7 @@ def preparar_herramientas(cliente, agente, proyecto):
 
     catalogo = cargar_proyectos(PROYECTOS_PATH, CODE_SEARCH_WORKSPACE)
     if not catalogo.rutas:
-        print("Herramientas de archivos desactivadas: no hay proyectos configurados.")
+        console.print("Herramientas de archivos desactivadas: no hay proyectos configurados.")
         return None
     respuesta = cliente.get(f"{URL}/proyectos", headers=CABECERAS)
     respuesta.raise_for_status()
@@ -357,11 +374,11 @@ def _permisos_chat(contexto, mensajes):
 def _confirmar_edicion(ruta, diff):
     seguro = "".join(caracter if caracter.isprintable() or caracter in "\n\t" else "?" for caracter in diff)
     ruta_segura = "".join(caracter if caracter.isprintable() else "?" for caracter in ruta)
-    print(f"\nPropuesta de edición para {ruta_segura}:\n{seguro}")
+    console.print(Text(f"\nPropuesta de edición para {ruta_segura}:\n{seguro}"))
     try:
-        return input("¿Aplicar este cambio? [s/N]: ").strip().casefold() in ("s", "si", "sí")
+        return console.input("¿Aplicar este cambio? [s/N]: ", markup=False).strip().casefold() in ("s", "si", "sí")
     except (KeyboardInterrupt, EOFError):
-        print("\nEdición cancelada.")
+        console.print("\nEdición cancelada.")
         return False
 
 
@@ -414,14 +431,14 @@ def responder(cliente, agente, mensajes, proyecto=None, contexto=None):
                 mensajes.extend(intermedios)
             return texto
         if not habilitadas or motivo != "tool_calls" or len(llamadas) > 12:
-            print(c(ROJO, "Error: llamadas de herramientas inesperadas o incompletas."))
+            console.print(c(ROJO, "Error: llamadas de herramientas inesperadas o incompletas."))
             return ""
         try:
             validadas = [_argumentos_herramienta(llamada, permitidas) for llamada in llamadas]
             if len({llamada["id"] for llamada in llamadas}) != len(llamadas):
                 raise ValueError("Identificadores de herramientas duplicados.")
         except ValueError as error:
-            print(c(ROJO, f"Error: {error}"))
+            console.print(c(ROJO, f"Error: {error}"))
             return ""
         mensaje = {"role": "assistant", "content": texto or None, "tool_calls": llamadas}
         if razon:
@@ -437,7 +454,7 @@ def responder(cliente, agente, mensajes, proyecto=None, contexto=None):
             elif repeticiones[clave] == 2:
                 resultado = {"error": "Ya hiciste esta llamada, cambia de método."}
             else:
-                print(c(TENUE, f"[herramienta: {nombre}]"))
+                console.print(c(TENUE, f"[herramienta: {nombre}]"))
                 try:
                     metodo = getattr(contexto["archivos"], nombre)
                     if nombre == ESCRITURA:
@@ -445,7 +462,7 @@ def responder(cliente, agente, mensajes, proyecto=None, contexto=None):
                     else:
                         resultado = metodo(**argumentos)
                 except (OSError, ValueError) as error:
-                    print(c(ROJO, f"Error en {nombre}: {error}"))
+                    console.print(c(ROJO, f"Error en {nombre}: {error}"))
                     resultado = {"error": str(error)}
             if total >= 12:
                 habilitadas = False
@@ -482,20 +499,20 @@ def main(esperar_servidor=False):
     # Sin límite de lectura: cargar un modelo puede tardar casi un minuto.
     with httpx.Client(timeout=httpx.Timeout(None, connect=5.0)) as cliente:
         if esperar_servidor:
-            print("Esperando a que arranque el servidor...")
+            console.print("Esperando a que arranque el servidor...")
             try:
                 esperar_api(cliente)
             except (httpx.HTTPError, TimeoutError) as e:
-                print(c(ROJO, f"No pude conectar con {URL}: {e}"))
+                console.print(c(ROJO, f"No pude conectar con {URL}: {e}"))
                 if sys.stdin.isatty():
-                    input("Pulsa Enter para cerrar.")
+                    console.input("Pulsa Enter para cerrar.")
                 return
             except (KeyboardInterrupt, EOFError):
                 return
         try:
             agente = elegir_agente(cliente)
         except httpx.HTTPError as e:
-            print(c(ROJO, f"No pude conectar con {URL}: {e}"))
+            console.print(c(ROJO, f"No pude conectar con {URL}: {e}"))
             return
         except (KeyboardInterrupt, EOFError):
             return
@@ -504,7 +521,7 @@ def main(esperar_servidor=False):
         banner(agente)
         while True:
             try:
-                entrada = input(c("1;32", "\n> ")).strip()
+                entrada = console.input(c("1;32", "\n> ")).strip()
             except (KeyboardInterrupt, EOFError):
                 break
             if not entrada:
@@ -512,18 +529,18 @@ def main(esperar_servidor=False):
             if entrada == "/salir":
                 break
             if entrada == "/ayuda":
-                print(c(TENUE, "/nuevo borra la conversación, /agente cambia de agente, "
+                console.print(c(TENUE, "/nuevo borra la conversación, /agente cambia de agente, "
                       "/proyecto cambia de proyecto y /salir cierra."))
                 continue
             if entrada == "/nuevo":
                 mensajes = []
-                print(c(TENUE, "Conversación nueva."))
+                console.print(c(TENUE, "Conversación nueva."))
                 continue
             if entrada == "/agente":
                 try:
                     agente = elegir_agente(cliente)
                 except httpx.HTTPError as e:
-                    print(c(ROJO, f"No pude consultar los agentes: {e}"))
+                    console.print(c(ROJO, f"No pude consultar los agentes: {e}"))
                     continue
                 except (KeyboardInterrupt, EOFError):
                     continue
@@ -538,25 +555,25 @@ def main(esperar_servidor=False):
                     else:
                         elegido = elegir_proyecto(cliente, partes[1])
                 except httpx.HTTPError as e:
-                    print(c(ROJO, f"No pude consultar los proyectos: {e}"))
+                    console.print(c(ROJO, f"No pude consultar los proyectos: {e}"))
                     continue
                 except (KeyboardInterrupt, EOFError):
                     continue
                 if elegido is not None:
                     proyecto = elegido
                     mensajes = []
-                    print(f"Proyecto: {proyecto}. Conversación nueva.")
+                    console.print(Text(f"Proyecto: {proyecto}. Conversación nueva."))
                 continue
             try:
                 contexto = preparar_herramientas(cliente, agente, proyecto)
             except (httpx.HTTPError, OSError, ValueError, KeyError, yaml.YAMLError) as e:
-                print(c(ROJO, f"No se pudieron preparar las herramientas de archivos: {e}"))
+                console.print(c(ROJO, f"No se pudieron preparar las herramientas de archivos: {e}"))
                 continue
             mensajes.append({"role": "user", "content": entrada})
             try:
                 texto = responder(cliente, agente, mensajes, proyecto, contexto)
             except (OSError, ValueError, yaml.YAMLError) as e:
-                print(c(ROJO, f"No se pudo completar el turno: {e}"))
+                console.print(c(ROJO, f"No se pudo completar el turno: {e}"))
                 mensajes.pop()
                 continue
             if texto:

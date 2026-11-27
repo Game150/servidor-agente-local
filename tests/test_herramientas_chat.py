@@ -186,7 +186,6 @@ def test_endpoint_stream_entrega_llamada_local_sin_ejecutarla(monkeypatch):
 
 def test_chat_ejecuta_llamada_fragmentada_y_reenvia_resultado(tmp_path, monkeypatch):
     (tmp_path / "uno.txt").write_text("contenido\n", encoding="utf-8")
-    monkeypatch.setattr(chat, "COLOR", False)
     contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": False}
     peticiones = []
     fragmentos = [
@@ -224,7 +223,6 @@ def test_chat_ejecuta_llamada_fragmentada_y_reenvia_resultado(tmp_path, monkeypa
 def test_chat_rechaza_edicion_no_autorizada(tmp_path, monkeypatch):
     archivo = tmp_path / "uno.txt"
     archivo.write_text("original", encoding="utf-8")
-    monkeypatch.setattr(chat, "COLOR", False)
     contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": False}
     llamada = {"index": 0, "id": "id1", "type": "function", "function": {
         "name": "editar_archivo", "arguments": json.dumps({"ruta": "uno.txt", "antes": "original", "despues": "nuevo"})
@@ -242,7 +240,6 @@ def test_chat_rechaza_edicion_no_autorizada(tmp_path, monkeypatch):
 def test_chat_desarrollador_edita_con_confirmacion(tmp_path, monkeypatch):
     archivo = tmp_path / "uno.txt"
     archivo.write_text("original", encoding="utf-8")
-    monkeypatch.setattr(chat, "COLOR", False)
     confirmar = []
     monkeypatch.setattr(chat, "_confirmar_edicion", lambda ruta, diff: confirmar.append((ruta, diff)) or True)
     contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": True}
@@ -272,7 +269,6 @@ def test_chat_desarrollador_edita_con_confirmacion(tmp_path, monkeypatch):
 
 def test_chat_y_api_completan_ciclo_de_herramienta(tmp_path, monkeypatch):
     (tmp_path / "uno.txt").write_text("contenido\n", encoding="utf-8")
-    monkeypatch.setattr(chat, "COLOR", False)
     contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": False}
     peticiones = []
     agente = {"id": "demo", "modelo": "demo", "parametros": {}, "skills": "desarrollo",
