@@ -9,8 +9,10 @@ import subprocess
 import threading
 from contextlib import closing
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
+import numpy as np
 
 EXTENSIONES = {
     ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".html",
@@ -27,6 +29,9 @@ RRF_K = 60
 
 
 class IndiceCodigo:
+    _candado_cache = threading.Lock()
+    _cache_vectores = None
+
     def __init__(
         self, proyecto: Path, directorio_indice: Path, url: str, modelo: str, clave: str,
         prefijo_documento: str = "", prefijo_consulta: str = "",
@@ -259,6 +264,7 @@ class IndiceCodigo:
             for clave, valor in (
                 ("prefijo_documento", self.prefijo_documento),
                 ("prefijo_consulta", self.prefijo_consulta),
+                ("revision_indice", uuid4().hex),
             ):
                 conexion.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", (clave, valor))
             return {
@@ -287,15 +293,34 @@ class IndiceCodigo:
             with httpx.Client(timeout=httpx.Timeout(None, connect=5), trust_env=False) as cliente:
                 vector = self._embedding(cliente, self.prefijo_consulta + consulta)
             conexion.execute("BEGIN")
+            metadata = dict(conexion.execute("SELECT clave, valor FROM metadata"))
+            if (
+                metadata.get("modelo") != self.modelo
+                or metadata.get("prefijo_documento", "") != self.prefijo_documento
+                or metadata.get("prefijo_consulta", "") != self.prefijo_consulta
+            ):
+                raise RuntimeError("Cambió la configuración del modelo. Ejecuta indexar_proyecto.")
+            clave_cache = (str(self.ruta), metadata.get("revision_indice"))
+            with IndiceCodigo._candado_cache:
+                cache = IndiceCodigo._cache_vectores
+                if cache is None or cache[0] != clave_cache:
+                    filas = conexion.execute(
+                        "SELECT rowid, ruta, inicio, fin, texto, vector FROM fragmentos ORDER BY rowid"
+                    ).fetchall()
+                    vectores = [json.loads(fila[5]) for fila in filas]
+                    if any(len(guardado) != len(vector) for guardado in vectores):
+                        raise RuntimeError("La dimensión del modelo cambió. Indexa con reconstruir=true.")
+                    matriz = np.asarray(vectores, dtype=np.float64)
+                    cache = (clave_cache, [fila[:5] for fila in filas], matriz)
+                    IndiceCodigo._cache_vectores = cache
+            _, filas, matriz = cache
+            if filas and matriz.shape[1] != len(vector):
+                raise RuntimeError("La dimensión del modelo cambió. Indexa con reconstruir=true.")
             resultados = {}
             semanticos = []
-            for rowid, ruta, inicio, fin, texto, vector_json in conexion.execute(
-                "SELECT rowid, ruta, inicio, fin, texto, vector FROM fragmentos ORDER BY rowid"
-            ):
-                guardado = json.loads(vector_json)
-                if len(vector) != len(guardado):
-                    raise RuntimeError("La dimensión del modelo cambió. Indexa con reconstruir=true.")
-                puntaje = sum(a * b for a, b in zip(vector, guardado))
+            puntajes = matriz @ np.asarray(vector, dtype=np.float64) if filas else ()
+            for (rowid, ruta, inicio, fin, texto), puntaje in zip(filas, puntajes):
+                puntaje = float(puntaje)
                 resultados[rowid] = {
                     "ruta": ruta, "linea_inicio": inicio, "linea_fin": fin,
                     "similitud": round(puntaje, 4), "texto": texto,

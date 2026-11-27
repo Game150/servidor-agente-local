@@ -91,6 +91,20 @@ class IndiceCodigoTests(unittest.TestCase):
         with patch.object(self.indice, "_embedding", side_effect=self.vector):
             self.assertIn("return True", self.indice.buscar("login", 1)[0]["texto"])
 
+    def test_cache_compartida_se_invalida_al_reindexar(self):
+        otro = IndiceCodigo(self.proyecto, self.raiz / "indices", "http://localhost:8000", "modelo", "")
+        with patch.object(self.indice, "_embedding", side_effect=self.vector), \
+             patch.object(otro, "_embedding", side_effect=self.vector):
+            self.indice.indexar()
+            with patch("app.servicios.indice_codigo.json.loads", wraps=json.loads) as cargar:
+                primero = self.indice.buscar("login", 1)
+                self.assertEqual(cargar.call_count, 2)
+                self.assertEqual(otro.buscar("login", 1), primero)
+                self.assertEqual(cargar.call_count, 2)
+            (self.proyecto / "auth.py").write_text("def login(): return 'nuevo'\n", encoding="utf-8")
+            otro.indexar(reconstruir=True)
+            self.assertIn("nuevo", self.indice.buscar("login", 1)[0]["texto"])
+
     def test_busqueda_hibrida_fusiona_rangos_sin_duplicar(self):
         (self.proyecto / "symbols.py").write_text(
             "def exact_customer_lookup(): pass\n", encoding="utf-8"
