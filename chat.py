@@ -103,7 +103,7 @@ def banner(agente):
     ))
     console.print(
         f"[bold cyan]Agente:[/bold cyan] {escape(agente)}  "
-        "[dim]| /nuevo  /agente  /proyecto  /ayuda  /salir[/dim]"
+        "[dim]| /nuevo  /agente  /proyectos  /proyecto  /ayuda  /salir[/dim]"
     )
 
 
@@ -120,7 +120,7 @@ def elegir_agente(cliente):
             return ids[int(eleccion) - 1]
 
 
-def elegir_proyecto(cliente, nombre=None):
+def elegir_proyecto(cliente, nombre=None, solo_listar=False):
     r = cliente.get(f"{URL}/proyectos", headers=CABECERAS)
     r.raise_for_status()
     datos = r.json()
@@ -136,6 +136,8 @@ def elegir_proyecto(cliente, nombre=None):
     for i, nombre in enumerate(nombres, 1):
         marca = " (predeterminado)" if nombre == datos["predeterminado"] else ""
         console.print(c(VERDE, f"{i:>2}.") + " " + escape(f"{nombre}{marca}"))
+    if solo_listar:
+        return None
     while True:
         eleccion = console.input("Proyecto (Enter cancela): ").strip()
         if not eleccion:
@@ -530,7 +532,7 @@ def main(esperar_servidor=False):
                 break
             if entrada == "/ayuda":
                 console.print(c(TENUE, "/nuevo borra la conversación, /agente cambia de agente, "
-                      "/proyecto cambia de proyecto y /salir cierra."))
+                      "/proyectos lista los proyectos, /proyecto cambia de proyecto y /salir cierra."))
                 continue
             if entrada == "/nuevo":
                 mensajes = []
@@ -548,6 +550,12 @@ def main(esperar_servidor=False):
                 banner(agente)
                 continue
             partes = entrada.split(maxsplit=1)
+            if entrada == "/proyectos":
+                try:
+                    elegir_proyecto(cliente, solo_listar=True)
+                except httpx.HTTPError as e:
+                    console.print(c(ROJO, f"No pude consultar los proyectos: {e}"))
+                continue
             if partes[0] == "/proyecto":
                 try:
                     if len(partes) == 1:

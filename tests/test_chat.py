@@ -145,6 +145,51 @@ def test_ayuda_y_seleccion_de_proyecto(monkeypatch, capsys):
     assert "/proyecto cambia de proyecto" in " ".join(capsys.readouterr().out.split())
 
 
+@pytest.mark.parametrize("proyectos", [
+    {"proyectos": ["uno", "dos"], "predeterminado": "uno"},
+    {"proyectos": [], "predeterminado": None},
+])
+def test_listar_proyectos_no_pide_seleccion_ni_cambia_conversacion(monkeypatch, capsys, proyectos):
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda cliente, agente, proyecto: None)
+    conversaciones = []
+
+    def responder_turno(cliente, agente, mensajes, proyecto, contexto):
+        conversaciones.append([m["content"] for m in mensajes])
+        return "respuesta"
+
+    responder = Mock(side_effect=responder_turno)
+    monkeypatch.setattr(chat, "responder", responder)
+    transporte = httpx.MockTransport(lambda request: httpx.Response(200, json=proyectos))
+    cliente = httpx.Client(transport=transporte)
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter(["hola", "/proyectos", "sigue", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert responder.call_count == 2
+    assert conversaciones[-1] == ["hola", "respuesta", "sigue"]
+    assert responder.call_args.args[3] is None
+    salida = capsys.readouterr().out
+    assert "Proyecto (Enter cancela)" not in salida
+    if proyectos["proyectos"]:
+        assert "uno (predeterminado)" in salida and "dos" in salida
+    else:
+        assert "No hay proyectos configurados." in salida
+
+
+def test_listar_proyectos_informa_error(monkeypatch, capsys):
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
+    transporte = httpx.MockTransport(lambda request: httpx.Response(503))
+    cliente = httpx.Client(transport=transporte)
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter(["/proyectos", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert "No pude consultar los proyectos" in capsys.readouterr().out
+
+
 def test_comando_rechaza_rutas_y_acepta_solo_nombres(monkeypatch, capsys):
     monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
     monkeypatch.setattr(chat, "elegir_agente", lambda cliente: "agente")
