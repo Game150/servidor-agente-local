@@ -1,15 +1,20 @@
 """Herramientas locales del chat para proyectos configurados."""
 
 import difflib
+import io
 import os
 import stat
 import tempfile
 from pathlib import Path
 
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
 
 LECTURA = ("listar_archivos", "buscar_texto", "leer_archivo")
 ESCRITURA = "editar_archivo"
 MAX_ARCHIVO = 256 * 1024
+MAX_PDF = 10 * 1024 * 1024
 MAX_RESULTADOS = 50
 MAX_SALIDA = 12000
 MAX_ARCHIVOS = 2000
@@ -41,19 +46,21 @@ def _esquema(nombre, descripcion, propiedades, requeridos):
 
 HERRAMIENTAS = {
     "listar_archivos": _esquema(
-        "listar_archivos", "Lista archivos del proyecto, sin leer sus contenidos.",
+        "listar_archivos", "Lista rutas relativas de archivos del proyecto sin índice; úsala para localizar un nombre desconocido.",
         {"directorio": {"type": "string", "description": "Directorio relativo; usa '.' para la raíz."}},
         [],
     ),
     "buscar_texto": _esquema(
-        "buscar_texto", "Busca texto literal en archivos del proyecto y devuelve rutas y líneas.",
+        "buscar_texto", "Busca texto literal en archivos UTF-8 del proyecto sin índice y devuelve rutas y líneas; no busca en PDF.",
         {"texto": {"type": "string"}, "directorio": {"type": "string"}},
         ["texto"],
     ),
     "leer_archivo": _esquema(
-        "leer_archivo", "Lee un rango acotado de líneas de un archivo del proyecto.",
-        {"ruta": {"type": "string"}, "inicio": {"type": "integer"}, "fin": {"type": "integer"}},
-        ["ruta", "inicio", "fin"],
+        "leer_archivo", "Lee texto UTF-8 o extrae texto de un PDF sin índice. Usa una ruta relativa; "
+        "elige líneas o página tú mismo si el usuario no las indicó. PDF escaneados requieren OCR.",
+        {"ruta": {"type": "string"}, "inicio": {"type": "integer"}, "fin": {"type": "integer"},
+         "pagina": {"type": "integer"}, "desplazamiento": {"type": "integer"}},
+        ["ruta"],
     ),
     "editar_archivo": _esquema(
         "editar_archivo", "Propone reemplazar una única coincidencia exacta en un archivo existente; requiere aprobación.",
@@ -145,17 +152,21 @@ class HerramientasProyecto:
                     return
                 yield (base / nombre).relative_to(self.raiz).as_posix()
 
-    def _leer(self, ruta):
+    def _leer_bytes(self, ruta, maximo):
         archivo = self._ruta(ruta)
         atributos = archivo.stat()
         if atributos.st_nlink > 1:
             raise ValueError("No se permiten archivos con enlaces físicos múltiples.")
-        if atributos.st_size > MAX_ARCHIVO:
+        if atributos.st_size > maximo:
             raise ArchivoNoTexto("El archivo supera el límite de tamaño.")
         with archivo.open("rb") as entrada:
-            contenido = entrada.read(MAX_ARCHIVO + 1)
-        if len(contenido) > MAX_ARCHIVO:
+            contenido = entrada.read(maximo + 1)
+        if len(contenido) > maximo:
             raise ArchivoNoTexto("El archivo supera el límite de tamaño.")
+        return archivo, contenido
+
+    def _leer(self, ruta):
+        archivo, contenido = self._leer_bytes(ruta, MAX_ARCHIVO)
         if b"\0" in contenido:
             raise ArchivoNoTexto("El archivo es binario.")
         try:
@@ -199,7 +210,16 @@ class HerramientasProyecto:
                 largo += len(fragmento) + len(ruta)
         return {"coincidencias": coincidencias, "truncado": False}
 
-    def leer_archivo(self, ruta, inicio, fin):
+    def leer_archivo(self, ruta, inicio=None, fin=None, pagina=None, desplazamiento=None):
+        if isinstance(ruta, str) and Path(ruta).suffix.lower() == ".pdf":
+            if inicio is not None or fin is not None:
+                raise ValueError("Para PDF usa pagina y desplazamiento, no líneas.")
+            return self._leer_pdf(ruta, 1 if pagina is None else pagina,
+                                  0 if desplazamiento is None else desplazamiento)
+        if pagina is not None or desplazamiento is not None:
+            raise ValueError("pagina y desplazamiento solo se aplican a PDF.")
+        inicio = 1 if inicio is None else inicio
+        fin = inicio + 99 if fin is None else fin
         if type(inicio) is not int or type(fin) is not int or inicio < 1 or fin < inicio or fin - inicio >= 200:
             raise ValueError("Solicita entre 1 y 200 líneas, con inicio y fin válidos.")
         _, _, contenido = self._leer(ruta)
@@ -212,6 +232,29 @@ class HerramientasProyecto:
         fin_devuelto = inicio + len(contenido_devuelto.splitlines()) - 1 if truncado else min(fin, len(lineas))
         return {"ruta": ruta, "inicio": inicio, "fin": fin_devuelto,
                 "contenido": contenido_devuelto, "truncado": truncado}
+
+    def _leer_pdf(self, ruta, pagina, desplazamiento):
+        if type(pagina) is not int or pagina < 1 or type(desplazamiento) is not int or desplazamiento < 0:
+            raise ValueError("La página debe ser positiva y el desplazamiento no negativo.")
+        _, contenido = self._leer_bytes(ruta, MAX_PDF)
+        try:
+            documento = PdfReader(io.BytesIO(contenido))
+            if documento.is_encrypted:
+                raise ValueError("El PDF está cifrado; no se admiten contraseñas.")
+            total = len(documento.pages)
+            if pagina > total:
+                raise ValueError(f"El PDF tiene {total} páginas.")
+            texto = documento.pages[pagina - 1].extract_text()
+        except PdfReadError as error:
+            raise ValueError(f"No se pudo leer el PDF: {error}") from error
+        if not texto.strip():
+            return {"ruta": ruta, "pagina": pagina, "total_paginas": total, "contenido": "",
+                    "aviso": "Esta página no contiene texto extraíble; puede requerir OCR."}
+        if desplazamiento >= len(texto):
+            raise ValueError("El desplazamiento supera el texto de la página.")
+        fin = min(desplazamiento + MAX_SALIDA, len(texto))
+        return {"ruta": ruta, "pagina": pagina, "total_paginas": total, "contenido": texto[desplazamiento:fin],
+                "truncado": fin < len(texto), "siguiente_desplazamiento": fin if fin < len(texto) else None}
 
     def editar_archivo(self, ruta, antes, despues, confirmar):
         if not isinstance(antes, str) or not antes or len(antes) > 8000:

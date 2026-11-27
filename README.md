@@ -215,6 +215,8 @@ El CLI muestra el razonamiento recibido, el tiempo de respuesta, la espera hasta
 
 Con una API local y un proyecto configurado, el chat puede usar `listar_archivos`, `buscar_texto` y `leer_archivo` sin indexar. Solo los agentes con `editar_archivos: true` pueden proponer `editar_archivo`; los desarrolladores incluidos lo tienen habilitado. Cada edición muestra un diff y requiere confirmación. Las skills de lectura bloquean la edición.
 
+`leer_archivo` lee texto UTF-8 o extrae texto de un PDF por página; si no se indican líneas o página empieza por el principio. En páginas largas devuelve un desplazamiento para continuar. Los PDF cifrados o mayores de 10 MiB no se admiten; las páginas escaneadas sin texto requieren OCR, que no está incluido. `buscar_texto` busca únicamente en archivos de texto, no en PDF.
+
 Las herramientas se ejecutan en el proceso del chat, no en la API. Aceptan únicamente rutas relativas del proyecto, rechazan enlaces, puntos de unión y archivos con enlaces físicos múltiples, y excluyen `.env`, claves y algunos directorios sensibles. La búsqueda y las respuestas están acotadas. **Estas exclusiones no detectan todos los secretos**; revisa el contenido de los proyectos que habilites. Las herramientas de archivos se desactivan si la API no es local.
 
 El campo opcional `herramientas_chat` de la solicitud habilita el protocolo para el chat, pero no identifica al cliente: otro cliente puede imitarlo. La API devuelve las llamadas al cliente y no puede controlar lo que ese cliente ejecute. Los clientes que no lo solicitan conservan su comportamiento.

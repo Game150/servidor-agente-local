@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from starlette.requests import Request
 
 import chat
@@ -14,6 +16,74 @@ from app.servicios import herramientas_chat
 from app.servicios.herramientas_chat import HerramientasProyecto, herramientas_permitidas
 from app.servicios.proyectos import CatalogoProyectos
 from app.servicios.registro_agentes import _validar_agente
+
+
+def crear_pdf(ruta, textos):
+    escritor = PdfWriter()
+    for texto in textos:
+        pagina = escritor.add_blank_page(width=200, height=200)
+        if texto is not None:
+            pagina[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/Font"): DictionaryObject({
+                    NameObject("/F1"): DictionaryObject({
+                        NameObject("/Type"): NameObject("/Font"),
+                        NameObject("/Subtype"): NameObject("/Type1"),
+                        NameObject("/BaseFont"): NameObject("/Helvetica"),
+                    }),
+                }),
+            })
+            flujo = DecodedStreamObject()
+            flujo.set_data(f"BT /F1 12 Tf 10 100 Td ({texto}) Tj ET".encode("ascii"))
+            pagina[NameObject("/Contents")] = escritor._add_object(flujo)
+    with ruta.open("wb") as archivo:
+        escritor.write(archivo)
+
+
+def test_leer_pdf_por_pagina_sin_indice(tmp_path):
+    crear_pdf(tmp_path / "documento.pdf", ["Primera pagina", "Segunda pagina"])
+    herramientas = HerramientasProyecto(tmp_path)
+    assert "documento.pdf" in herramientas.listar_archivos()["archivos"]
+    primera = herramientas.leer_archivo("documento.pdf")
+    segunda = herramientas.leer_archivo("documento.pdf", pagina=2)
+    assert primera["contenido"].strip() == "Primera pagina"
+    assert primera["total_paginas"] == 2 and primera["pagina"] == 1
+    assert segunda["contenido"].strip() == "Segunda pagina"
+    with pytest.raises(ValueError, match="2 páginas"):
+        herramientas.leer_archivo("documento.pdf", pagina=3)
+    with pytest.raises(ValueError, match="no líneas"):
+        herramientas.leer_archivo("documento.pdf", inicio=1)
+
+
+def test_pdf_truncado_continuable_y_pagina_sin_texto(tmp_path, monkeypatch):
+    crear_pdf(tmp_path / "documento.pdf", ["ABCDEFGHIJ", None])
+    monkeypatch.setattr(herramientas_chat, "MAX_SALIDA", 5)
+    herramientas = HerramientasProyecto(tmp_path)
+    primero = herramientas.leer_archivo("documento.pdf")
+    segundo = herramientas.leer_archivo("documento.pdf", desplazamiento=primero["siguiente_desplazamiento"])
+    assert primero["contenido"] + segundo["contenido"] == "ABCDEFGHIJ"
+    assert primero["truncado"] and not segundo["truncado"]
+    assert "OCR" in herramientas.leer_archivo("documento.pdf", pagina=2)["aviso"]
+
+
+def test_pdf_cifrado_invalido_y_ruta_fuera(tmp_path):
+    escritor = PdfWriter()
+    escritor.add_blank_page(width=200, height=200)
+    escritor.encrypt("clave")
+    with (tmp_path / "cifrado.pdf").open("wb") as archivo:
+        escritor.write(archivo)
+    (tmp_path / "invalido.pdf").write_bytes(b"no es un PDF")
+    herramientas = HerramientasProyecto(tmp_path)
+    with pytest.raises(ValueError, match="cifrado"):
+        herramientas.leer_archivo("cifrado.pdf")
+    with pytest.raises(ValueError, match="No se pudo leer el PDF"):
+        herramientas.leer_archivo("invalido.pdf")
+    with pytest.raises(ValueError, match="Ruta no permitida"):
+        herramientas.leer_archivo(r"..\fuera.pdf")
+
+
+def test_leer_archivo_texto_por_defecto(tmp_path):
+    (tmp_path / "uno.txt").write_text("primera\nsegunda\n", encoding="utf-8")
+    assert HerramientasProyecto(tmp_path).leer_archivo("uno.txt")["contenido"] == "primera\nsegunda"
 
 
 def test_lectura_y_busqueda_limitadas_al_proyecto(tmp_path):
@@ -218,6 +288,33 @@ def test_chat_ejecuta_llamada_fragmentada_y_reenvia_resultado(tmp_path, monkeypa
     assert respuesta["resultado"]["contenido"] == "contenido"
     assert mensajes[-2]["tool_calls"][0]["function"]["name"] == "leer_archivo"
     assert mensajes[-1]["role"] == "tool"
+
+
+def test_chat_lee_pdf_sin_pedir_lineas_ni_indice(tmp_path):
+    crear_pdf(tmp_path / "documento.pdf", ["Contenido del documento"])
+    contexto = {"archivos": HerramientasProyecto(tmp_path), "grupo": [], "editar": False}
+    peticiones = []
+    llamada = {"index": 0, "id": "id-pdf", "type": "function", "function": {
+        "name": "leer_archivo", "arguments": '{"ruta":"documento.pdf"}'
+    }}
+
+    def servidor(request):
+        peticiones.append(json.loads(request.content))
+        if len(peticiones) == 1:
+            eventos = [
+                {"choices": [{"delta": {"tool_calls": [llamada]}}]},
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            ]
+        else:
+            eventos = [{"choices": [{"delta": {"content": "Documento leído."}, "finish_reason": "stop"}]}]
+        datos = "".join("data: " + json.dumps(evento) + "\n\n" for evento in eventos) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=datos)
+
+    with httpx.Client(transport=httpx.MockTransport(servidor)) as cliente:
+        assert chat.responder(cliente, "trabajo", [{"role": "user", "content": "lee el PDF"}],
+                              contexto=contexto) == "Documento leído."
+    resultado = json.loads(peticiones[1]["messages"][-1]["content"])["resultado"]
+    assert resultado["contenido"].strip() == "Contenido del documento"
 
 
 def test_chat_rechaza_edicion_no_autorizada(tmp_path, monkeypatch):
