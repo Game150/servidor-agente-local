@@ -21,3 +21,4 @@ proyectores/
 
 # Registros de ejecución
 logs/
+config/proyectos.yaml
