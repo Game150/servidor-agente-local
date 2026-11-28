@@ -44,6 +44,9 @@ from app.nucleo.config import (
     TOOL_CALL_LIMIT_ENABLED,
     TOOL_REPEAT_DETECTION_ENABLED,
     WEB_SEARCH_ENABLED,
+    EMBEDDINGS_BATCH_SIZE,
+    EMBEDDINGS_UBATCH_SIZE,
+    EMBEDDINGS_NO_KV_OFFLOAD,
 )
 from app.nucleo.registro import solicitud_id, solicitud_inicio
 from app.servicios.busqueda import buscar_en_searxng
@@ -540,13 +543,16 @@ async def _asegurar_motor_embeddings() -> None:
         "motor": {
             "gpu_layers": EMBEDDINGS_GPU_LAYERS,
             "ctx_size": EMBEDDINGS_CTX_SIZE,
-            "batch_size": EMBEDDINGS_CTX_SIZE,
-            "ubatch_size": EMBEDDINGS_CTX_SIZE,
             "threads": EMBEDDINGS_THREADS,
             "threads_batch": EMBEDDINGS_THREADS_BATCH,
             "parallel": 1,
             "cache_type_k": "q8_0",
             "cache_type_v": "f16",
+            "batch_size": EMBEDDINGS_BATCH_SIZE,
+            "ubatch_size": EMBEDDINGS_UBATCH_SIZE,
+            "extra_args": (
+                ["--no-kv-offload"] if EMBEDDINGS_NO_KV_OFFLOAD else []
+            ),
         },
     }
 
