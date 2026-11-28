@@ -81,6 +81,9 @@ TOOL_REPEAT_DETECTION_ENABLED = _booleano("TOOL_REPEAT_DETECTION_ENABLED", True)
 MAX_TOOL_CALLS = _entero("MAX_TOOL_CALLS", 12)
 if MAX_TOOL_CALLS < 1:
     raise ValueError("MAX_TOOL_CALLS debe ser un entero mayor o igual a 1.")
+COMPACTACION_UMBRAL = _entero("COMPACTACION_UMBRAL", 75)
+if not 1 <= COMPACTACION_UMBRAL <= 95:
+    raise ValueError("COMPACTACION_UMBRAL debe estar entre 1 y 95.")
 
 # --- Motor de inferencia (llama.cpp) --------------------------------------
 

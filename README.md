@@ -213,6 +213,19 @@ Puedes cambiar la ubicación con `PROYECTOS_PATH` en `.env`. Sin este archivo se
 
 El CLI muestra el razonamiento recibido, el tiempo de respuesta, la espera hasta el primer contenido y, si el motor la informa, la velocidad de generación en tokens por segundo. Usa `/ayuda` para ver sus comandos y `NO_COLOR=1` para desactivar los colores.
 
+Comandos del chat:
+
+- `/estado`: muestra agente, proyecto, conexión, herramientas locales, mensajes y métricas de la última inferencia. El contexto solo se muestra si la API proporciona `usage` y el tamaño del contexto del agente.
+- `/reintentar`: continúa el turno pendiente tras un error, corte o interrupción, sin duplicar el mensaje. Los resultados completos de herramientas **locales** ya ejecutadas se conservan; revisa sus efectos si una herramienta fue interrumpida. Las herramientas internas ejecutadas en la API podrían repetirse tras un fallo, porque sus resultados no se guardan en el historial del CLI. Mientras exista un turno pendiente, usa `/reintentar`, `/guardar` o `/nuevo` antes de enviar otro mensaje.
+- `/multiline`: acepta varias líneas conservando espacios; `/fin` en una línea envía y `/cancelar` o `Ctrl+C` cancela. Las demás líneas no se interpretan como comandos.
+- `/guardar nombre` y `/cargar nombre`: guardan manualmente y recuperan una conversación JSON en `~/.servidor-agente-local/conversaciones`. El nombre solo admite letras ASCII, números, guiones y guion bajo. Antes de reemplazar un archivo o una sesión se pide confirmación; al cargar se comprueban el agente, el proyecto, los mensajes y las cadenas de herramientas. El proyecto predeterminado se guarda con su nombre.
+- `/pensamiento on` y `/pensamiento off`: muestran u ocultan el razonamiento en la terminal, sin cambiar la generación ni las llamadas a herramientas.
+- `/nuevo`, `/agente` y `/proyecto` inician una conversación limpia; `/proyectos` lista proyectos, `/ayuda` muestra la ayuda y `/salir` cierra. También se aceptan `/projecto` y `/projectos`.
+
+El guardado incluye el historial vigente, sus resúmenes compactados, el agente, el proyecto, las fechas y el estado pendiente; no se guarda automáticamente ni se incluyen las cabeceras de autenticación o el entorno del proceso. Se rechazan patrones habituales de secretos y variables de entorno, pero **la detección no es infalible**: revisa la conversación antes de guardarla y no incluyas credenciales ni datos sensibles. Los archivos JSON son locales y no están cifrados.
+
+El CLI informa el inicio, el resultado resumido y el tiempo de las herramientas locales y de las herramientas internas notificadas por la API, sin mostrar sus argumentos ni resultados completos. Para las internas solicita el campo opcional `seguimiento_herramientas: true` en streaming; la API emite eventos SSE `seguimiento_herramienta`. Los demás clientes no reciben estos eventos salvo que los soliciten.
+
 Con una API local y un proyecto configurado, el chat puede usar `listar_archivos`, `buscar_texto` y `leer_archivo` sin indexar. Solo los agentes con `editar_archivos: true` pueden proponer `editar_archivo`; los desarrolladores incluidos lo tienen habilitado. Cada edición muestra un diff y requiere confirmación. Las skills de lectura bloquean la edición.
 
 `leer_archivo` lee texto UTF-8 o extrae texto de un PDF por página; si no se indican líneas o página empieza por el principio. En un PDF, las líneas solicitadas corresponden a la página elegida y el resultado indica la siguiente página. En páginas largas devuelve un desplazamiento para continuar con los mismos parámetros. Los PDF cifrados o mayores de 10 MiB no se admiten; las páginas escaneadas sin texto requieren OCR, que no está incluido. `buscar_texto` busca únicamente en archivos de texto, no en PDF.
@@ -338,6 +351,16 @@ MAX_TOOL_CALLS=12
 `GET /v1/models` publica el contexto por slot (`ctx_size / parallel`) y el límite de salida del agente. Si tu cliente no los detecta, configúralos manualmente.
 
 La API puede avisar al alcanzar el 80 % y el 95 % del contexto. Las métricas `usage` corresponden a la **última inferencia**, no a la suma de todas las llamadas a herramientas. En streaming, solicita `"stream_options": {"include_usage": true}` para recibirlas cuando estén disponibles.
+
+El CLI solicita compactación automática. Al alcanzar aproximadamente el 75 % del contexto por slot, o antes si no cabe la salida solicitada, la API resume los turnos antiguos con el modelo del agente, sin herramientas. Conserva las instrucciones de sistema y los dos turnos de usuario más recientes, incluidas sus cadenas de herramientas y adjuntos. El CLI guarda el historial compactado en memoria y lo envía en el siguiente turno; `/nuevo`, `/agente` y `/proyecto` siguen limpiando la conversación. No se guarda en disco ni se comparte entre sesiones. El resumen puede perder matices o contener errores: revisa los datos importantes.
+
+Esta función es opcional para otros clientes OpenAI: envía `"compactar_contexto": true` con `n=1`. Sin ese campo, el comportamiento y la respuesta no cambian. Si hubo compactación, la respuesta normal incluye `contexto_compactado.messages`; en streaming llega un evento SSE `{"contexto_compactado":{"messages":[...]}}`. El cliente debe adoptar el último historial recibido **solo tras completar correctamente la respuesta**, agregar la respuesta o llamadas y resultados de herramientas correspondientes, y reenviarlo en el turno siguiente. Si no lo adopta, la compactación no persiste.
+
+Con compactación habilitada, solo se ejecutan llamadas estructuradas `tool_calls`; los bloques textuales `<execute>` y el razonamiento no se interpretan como llamadas.
+
+La ocupación es una estimación: se tokeniza el JSON de mensajes y herramientas con `/tokenize` del motor, se añade margen para la plantilla y se estiman 2048 tokens por adjunto; el costo multimodal real depende del modelo. Se comprueba antes de cada inferencia, incluso después de herramientas internas, y se reserva el `max_tokens` efectivo (o un octavo del contexto si no está definido). El resumen se acepta solo si termina correctamente, tiene el formato esperado y reduce el contexto dejando ese margen. No se resumen turnos antiguos con adjuntos ni historiales con cadenas de herramientas incompletas; si no hay suficiente espacio o falla la medición o el resumen, se informa el error y se conserva el historial original. La validez semántica del resumen no puede garantizarse automáticamente.
+
+`COMPACTACION_UMBRAL` configura el porcentaje de activación (1–95, predeterminado `75`); reinicia la API para aplicarlo. Los avisos y métricas anteriores no cambian.
 
 Si una respuesta queda cortada, revisa el log, pide una respuesta más corta o ajusta el límite de salida si el agente lo permite.
 

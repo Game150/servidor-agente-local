@@ -41,6 +41,110 @@ def evento_sse(datos):
 
 
 class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_seguimiento_stream_muestra_inicio_y_fin_sin_exponer_resultados(self):
+        llamada = {"index": 0, "id": "call-1", "type": "function",
+                   "function": {"name": "buscar_codigo", "arguments": '{"consulta":"dato privado","limite":3}'}}
+        inicial = evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [llamada]},
+                                           "finish_reason": "tool_calls"}]}) + b"data: [DONE]\n\n"
+        final = evento_sse({"choices": [{"index": 0, "delta": {"content": "Listo"},
+                                         "finish_reason": "stop"}]}) + b"data: [DONE]\n\n"
+        payload = {"model": "local", "stream": True,
+                   "messages": [{"role": "user", "content": "Busca"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        continuar = asyncio.Event()
+
+        async def buscar(*args):
+            await continuar.wait()
+            return json.dumps({"resultados": [{"ruta": "privada.py", "texto": "secreto"}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, content=final)
+        )) as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock(side_effect=buscar)):
+                flujo = main._completar_con_stream(
+                    cliente, payload, httpx.Response(200, content=inicial),
+                    busqueda_codigo=True, seguimiento=True)
+                primero = await asyncio.wait_for(anext(flujo), timeout=1)
+                self.assertIn(b'"evento":"inicio"', primero)
+                continuar.set()
+                salida = primero + b"".join([evento async for evento in flujo])
+        eventos = [json.loads(linea[6:]) for linea in salida.splitlines() if linea.startswith(b"data: {")]
+        herramientas = [evento["seguimiento_herramienta"] for evento in eventos if "seguimiento_herramienta" in evento]
+        self.assertEqual([evento["evento"] for evento in herramientas], ["inicio", "fin"])
+        self.assertEqual(herramientas[1]["resumen"], "1 resultados.")
+        self.assertFalse(herramientas[1]["error"])
+        self.assertGreaterEqual(herramientas[1]["duracion"], 0)
+        self.assertNotIn(b"privada.py", salida)
+        self.assertNotIn(b"dato privado", salida)
+        self.assertNotIn(b"secreto", salida)
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_seguimiento_stream_informa_error_de_herramienta(self):
+        llamada = {"index": 0, "id": "call-1", "type": "function",
+                   "function": {"name": "buscar_codigo", "arguments": '{"consulta":"dato","limite":3}'}}
+        inicial = evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [llamada]},
+                                           "finish_reason": "tool_calls"}]}) + b"data: [DONE]\n\n"
+        payload = {"messages": [{"role": "user", "content": "Busca"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main._buscar_codigo_interno", new=AsyncMock(
+                side_effect=HTTPException(status_code=503, detail="falló")
+            )):
+                salida = b"".join([evento async for evento in main._completar_con_stream(
+                    cliente, payload, httpx.Response(200, content=inicial),
+                    busqueda_codigo=True, seguimiento=True)])
+        eventos = [json.loads(linea[6:]) for linea in salida.splitlines() if linea.startswith(b"data: {")]
+        fin = next(evento["seguimiento_herramienta"] for evento in eventos
+                   if evento.get("seguimiento_herramienta", {}).get("evento") == "fin")
+        self.assertTrue(fin["error"])
+        self.assertTrue(any("error" in evento for evento in eventos))
+        self.assertEqual(salida.count(b"data: [DONE]"), 1)
+
+    async def test_endpoint_stream_con_compactacion_y_seguimiento(self):
+        llamada = {"index": 0, "id": "call-1", "type": "function",
+                   "function": {"name": "buscar_codigo", "arguments": '{"consulta":"dato","limite":3}'}}
+        inicial = evento_sse({"choices": [{"index": 0, "delta": {"tool_calls": [llamada]},
+                                           "finish_reason": "tool_calls"}]}) + b"data: [DONE]\n\n"
+        final = evento_sse({"choices": [{"index": 0, "delta": {"content": "Listo"},
+                                         "finish_reason": "stop"}]}) + b"data: [DONE]\n\n"
+        peticiones = []
+
+        def motor(request):
+            cuerpo = json.loads(request.content)
+            if request.url.path == "/tokenize":
+                return httpx.Response(200, json={"tokens": [1] * 100})
+            peticiones.append(cuerpo)
+            return httpx.Response(200, content=inicial if len(peticiones) == 1 else final)
+
+        agente = {"id": "demo", "modelo": "demo", "parametros": {"max_tokens": 100},
+                  "motor": {"ctx_size": 8192, "parallel": 1}}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(motor)) as motor_cliente:
+            anterior = getattr(main.app.state, "http", None)
+            main.app.state.http = motor_cliente
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+                ) as cliente:
+                    with patch("app.main._agente_o_error", return_value=agente), \
+                         patch("app.main._preparar_skills", return_value={}), \
+                         patch("app.main._catalogo_proyectos", return_value=main.CatalogoProyectos({}, None, False)), \
+                         patch("app.main.CODE_SEARCH_ENABLED", True), \
+                         patch("app.main.WEB_SEARCH_ENABLED", False), \
+                         patch("app.main._buscar_codigo_interno", new=AsyncMock(
+                             return_value='{"resultados":[{"ruta":"privada.py"}]}')), \
+                         patch("app.main._preparar_motor", new=AsyncMock()), \
+                         patch.object(main.coordinador, "liberar", new=AsyncMock()):
+                        respuesta = await cliente.post("/v1/chat/completions", json={
+                            "model": "demo", "messages": [{"role": "user", "content": "Busca"}],
+                            "stream": True, "compactar_contexto": True, "seguimiento_herramientas": True})
+            finally:
+                main.app.state.http = anterior
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn("seguimiento_herramienta", respuesta.text)
+        self.assertIn("Listo", respuesta.text)
+        self.assertNotIn("privada.py", respuesta.text)
+        self.assertTrue(all("seguimiento_herramientas" not in p for p in peticiones))
+
     async def test_multiples_respuestas_con_herramientas_se_rechazan_antes_de_cargar(self):
         agente = {
             "id": "demo", "modelo": "modelo", "parametros": {},

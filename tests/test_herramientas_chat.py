@@ -403,6 +403,8 @@ def test_chat_y_api_completan_ciclo_de_herramienta(tmp_path, monkeypatch):
     skill = {"modo": "lectura", "herramientas": [], "herramientas_chat": ["leer_archivo"]}
 
     def motor(request):
+        if request.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": [1] * 100})
         peticiones.append(json.loads(request.content))
         if len(peticiones) == 1:
             llamada = {"index": 0, "id": "id-1", "type": "function", "function": {
