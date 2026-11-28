@@ -680,7 +680,9 @@ class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
     async def test_busqueda_codigo_indice_faltante_no_inicia_motor(self):
         indice = Mock()
         indice.ruta.is_file.return_value = False
-        with patch("app.main.CODE_SEARCH_WORKSPACE", "proyecto"), patch(
+        with patch("app.main._catalogo_proyectos", return_value=main.CatalogoProyectos(
+            {"predeterminado": Path("proyecto")}, "predeterminado", False
+        )), patch(
             "app.main.IndiceCodigo", return_value=indice
         ), patch("app.main._asegurar_motor_embeddings", new=AsyncMock()) as motor:
             with self.assertRaises(HTTPException) as error:

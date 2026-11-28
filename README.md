@@ -209,6 +209,10 @@ proyectos:
 
 Puedes cambiar la ubicación con `PROYECTOS_PATH` en `.env`. Sin este archivo se conserva el comportamiento de `CODE_SEARCH_WORKSPACE`. Para reutilizar el índice existente, configura como predeterminado el mismo workspace anterior: su índice permanece en `LOG_DIR/indices`. Los demás se guardan en subcarpetas propias.
 
+Para no elegir un proyecto automáticamente, usa `predeterminado: null` (también sirve `predeterminado:`). En el CLI selecciona uno con `/proyecto nombre` antes de enviar mensajes. En otros clientes la conversación puede funcionar sin proyecto, pero para indexar debes enviar `proyecto` en la solicitud; para buscar puedes indicarlo allí o en la llamada a `buscar_codigo`. Sin proyecto, las herramientas de código informan el error y no acceden a ningún workspace.
+
+Con `null`, todos los proyectos usan subcarpetas de índice. El índice que antes estaba en la raíz para el proyecto predeterminado no se traslada automáticamente: hay que indexar ese proyecto de nuevo para utilizarlo en su nueva ubicación.
+
 `GET /proyectos` devuelve los nombres y el predeterminado. En `POST /v1/chat/completions`, el campo opcional `proyecto` selecciona el proyecto de la conversación; en `chat.py` usa `/proyectos` para listar sin seleccionar, o `/proyecto` y `/proyecto nombre` para cambiarlo. También se aceptan `/projectos` y `/projecto`. El nombre debe figurar en el catálogo, no puede ser una ruta. La herramienta `buscar_codigo` también puede seleccionar un nombre de la lista; nunca recibe una ruta. La búsqueda no indexa proyectos automáticamente.
 
 El CLI muestra el razonamiento recibido, el tiempo de respuesta, la espera hasta el primer contenido y, si el motor la informa, la velocidad de generación en tokens por segundo. Usa `/ayuda` para ver sus comandos y `NO_COLOR=1` para desactivar los colores.

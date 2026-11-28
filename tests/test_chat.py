@@ -281,6 +281,44 @@ def test_comando_rechaza_rutas_y_acepta_solo_nombres(monkeypatch, capsys):
     assert "Proyecto inválido. Usa un nombre configurado: minecraft." in capsys.readouterr().out
 
 
+def test_sin_predeterminado_pide_proyecto_sin_dejar_turno_pendiente(tmp_path, monkeypatch, capsys):
+    archivo = tmp_path / "proyectos.yaml"
+    archivo.write_text(f"predeterminado: null\nproyectos:\n  - nombre: uno\n    ruta: '{tmp_path}'\n",
+                       encoding="utf-8")
+    monkeypatch.setattr(config, "PROYECTOS_PATH", archivo)
+    monkeypatch.setattr(chat, "URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda _: "agente")
+    recibidos = []
+    monkeypatch.setattr(chat, "responder", lambda cliente, agente, mensajes, proyecto, contexto, **kwargs:
+                        recibidos.append((proyecto, list(mensajes))) or "listo")
+
+    def servidor(request):
+        if request.url.path == "/proyectos":
+            return httpx.Response(200, json={"proyectos": ["uno"], "predeterminado": None})
+        return httpx.Response(200, json={"skills": [], "editar_archivos": False})
+
+    cliente = httpx.Client(transport=httpx.MockTransport(servidor))
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter(["mensaje antes", "/reintentar", "/proyecto uno", "mensaje después", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert recibidos == [("uno", [{"role": "user", "content": "mensaje después"}])]
+    salida = capsys.readouterr().out
+    assert "Selecciona un proyecto con /proyecto" in salida
+    assert "No hay un turno pendiente" in salida
+
+
+def test_sin_predeterminado_en_api_remota_exige_seleccion(monkeypatch):
+    monkeypatch.setattr(chat, "URL", "https://ejemplo.invalid")
+    cliente = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"proyectos": ["uno"], "predeterminado": None})))
+    with cliente:
+        with pytest.raises(chat.ProyectoNoSeleccionado):
+            chat.preparar_herramientas(cliente, "agente", None)
+        assert chat.preparar_herramientas(cliente, "agente", "uno") is None
+
+
 def test_esperar_api_reintenta_hasta_estar_lista(monkeypatch):
     reloj = [0.0]
     monkeypatch.setattr(chat, "time", SimpleNamespace(

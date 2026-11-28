@@ -144,6 +144,79 @@ def test_sin_archivo_conserva_indice_y_herramienta(tmp_path, monkeypatch):
     assert "proyecto" not in payload["tools"][0]["function"]["parameters"]["properties"]
 
 
+@pytest.mark.parametrize("valor", ["null", ""])
+def test_catalogo_sin_predeterminado_exige_seleccion(tmp_path, monkeypatch, valor):
+    archivo = tmp_path / "proyectos.yaml"
+    archivo.write_text(f"predeterminado: {valor}\nproyectos:\n  - nombre: uno\n    ruta: '{tmp_path}'\n",
+                       encoding="utf-8")
+    monkeypatch.setattr(main, "PROYECTOS_PATH", archivo)
+    catalogo = cargar_proyectos(archivo, tmp_path)
+    assert catalogo.predeterminado is None
+    assert catalogo.seleccionar("uno") == "uno"
+    with pytest.raises(ValueError, match="No hay proyecto seleccionado"):
+        catalogo.seleccionar(None)
+    assert catalogo.directorio_indice("uno", tmp_path) == tmp_path / "proyecto-uno"
+
+    async def verificar():
+        with patch.object(main, "API_KEY", ""):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+            ) as cliente:
+                respuesta = await cliente.get("/proyectos")
+        assert respuesta.json() == {"proyectos": ["uno"], "predeterminado": None}
+        busqueda = llamada("uno")
+        busqueda["function"]["arguments"] = '{"consulta":"login"}'
+        indexar = {"id": "dos", "type": "function",
+                   "function": {"name": "indexar_proyecto", "arguments": "{}"}}
+        with (patch.object(main, "_buscar_codigo_interno", new=AsyncMock()) as buscar,
+              patch.object(main, "_indexar_codigo_interno", new=AsyncMock()) as indexador):
+            resultados = await main._ejecutar_herramientas(None, [busqueda, indexar], {}, True, catalogo)
+            assert all("No hay proyecto seleccionado" in item["content"] for item in resultados)
+            buscar.assert_not_awaited()
+            indexador.assert_not_awaited()
+            await main._ejecutar_herramientas(None, [busqueda, indexar], {}, True, catalogo, "uno")
+            buscar.assert_awaited_once()
+            indexador.assert_awaited_once()
+    asyncio.run(verificar())
+
+
+def test_catalogo_rechaza_predeterminado_desconocido(tmp_path):
+    archivo = tmp_path / "proyectos.yaml"
+    archivo.write_text(f"predeterminado: otro\nproyectos:\n  - nombre: uno\n    ruta: '{tmp_path}'\n",
+                       encoding="utf-8")
+    with pytest.raises(ValueError, match="Proyecto inválido"):
+        cargar_proyectos(archivo, None)
+
+
+def test_api_sin_predeterminado_admite_chat_y_proyecto_explicito(catalogo, monkeypatch):
+    sin_defecto = main.CatalogoProyectos(catalogo.rutas, None, True)
+    monkeypatch.setattr(main.app.state, "http", None, raising=False)
+
+    async def verificar():
+        with (patch.object(main, "_catalogo_proyectos", return_value=sin_defecto),
+              patch.object(main, "API_KEY", ""),
+              patch.object(main, "_agente_o_error", return_value={}),
+              patch.object(main, "construir_payload", side_effect=lambda agente, solicitud: dict(solicitud)),
+              patch.object(main, "_preparar_skills", return_value={}),
+              patch.object(main, "_usar_busqueda_codigo", return_value=True),
+              patch.object(main, "_inyectar_herramientas"),
+              patch.object(main, "_contexto_por_slot", return_value=2048),
+              patch.object(main, "_preparar_motor", new=AsyncMock()),
+              patch.object(main.coordinador, "liberar", new=AsyncMock()),
+              patch.object(main, "_completar_sin_stream", new=AsyncMock(return_value={"ok": True})) as completar):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+            ) as cliente:
+                for proyecto in (None, "dos"):
+                    solicitud = {"model": "demo", "messages": [{"role": "user", "content": "hola"}]}
+                    if proyecto is not None:
+                        solicitud["proyecto"] = proyecto
+                    respuesta = await cliente.post("/v1/chat/completions", json=solicitud)
+                    assert respuesta.status_code == 200
+                    assert completar.await_args.args[5].proyecto == proyecto
+    asyncio.run(verificar())
+
+
 def test_cache_perezosa_aislada_y_reindexacion(catalogo):
     raiz = main.LOG_DIR / "indices"
     uno = main._crear_indice_codigo_interno(catalogo, "uno")

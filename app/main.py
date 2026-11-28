@@ -1039,7 +1039,12 @@ async def _ejecutar_herramientas(
                 resultado = await _buscar_codigo_interno(argumento["consulta"], argumento["limite"])
         elif nombre == "indexar_proyecto":
             if catalogo is not None and catalogo.configurado:
-                resultado = await _indexar_codigo_interno(argumento["reconstruir"], catalogo, proyecto)
+                try:
+                    elegido = catalogo.seleccionar(proyecto)
+                except ValueError as error:
+                    resultado = f"Error: {error}"
+                else:
+                    resultado = await _indexar_codigo_interno(argumento["reconstruir"], catalogo, elegido)
             else:
                 resultado = await _indexar_codigo_interno(argumento["reconstruir"])
         mensajes.append({"role": "tool", "tool_call_id": identificador, "content": resultado})

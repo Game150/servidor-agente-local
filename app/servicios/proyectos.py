@@ -7,6 +7,10 @@ from pathlib import Path
 import yaml
 
 
+class ProyectoNoSeleccionado(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class CatalogoProyectos:
     rutas: dict[str, Path]
@@ -15,6 +19,10 @@ class CatalogoProyectos:
 
     def seleccionar(self, nombre: str | None) -> str:
         elegido = self.predeterminado if nombre is None else nombre
+        if elegido is None:
+            raise ProyectoNoSeleccionado(
+                f"No hay proyecto seleccionado. Elige uno: {', '.join(self.rutas) or '(ninguno)'}."
+            )
         if not isinstance(elegido, str) or elegido not in self.rutas:
             raise ValueError(f"Proyecto inválido. Nombres válidos: {', '.join(self.rutas) or '(ninguno)'}.")
         return elegido
@@ -56,5 +64,6 @@ def cargar_proyectos(archivo: Path, workspace: Path | None) -> CatalogoProyectos
         nombres_normalizados.add(nombre.lower())
         rutas[nombre] = Path(ruta)
     catalogo = CatalogoProyectos(rutas, datos["predeterminado"], True)
-    catalogo.seleccionar(None)
+    if catalogo.predeterminado is not None:
+        catalogo.seleccionar(None)
     return catalogo

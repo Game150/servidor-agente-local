@@ -23,6 +23,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from app.servicios.proyectos import ProyectoNoSeleccionado
+
 console = Console(no_color=bool(os.environ.get("NO_COLOR")))
 
 URL = os.environ.get("SERVIDOR_URL", "http://127.0.0.1:8000").rstrip("/")
@@ -444,6 +446,9 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
 
 def preparar_herramientas(cliente, agente, proyecto):
     if urlsplit(URL).hostname not in ("localhost", "127.0.0.1", "::1"):
+        catalogo = _catalogo_api(cliente)
+        if catalogo["proyectos"] and proyecto is None and catalogo["predeterminado"] is None:
+            raise ProyectoNoSeleccionado("No hay proyecto seleccionado. Usa /proyecto para elegir uno.")
         console.print("Herramientas de archivos desactivadas: la API no es local.")
         return None
 
@@ -1206,6 +1211,14 @@ def main(esperar_servidor=False):
                 sesion.pendiente = True
             try:
                 contexto = preparar_herramientas(cliente, agente, proyecto)
+            except ProyectoNoSeleccionado:
+                if not reintento:
+                    mensajes.pop()
+                    sesion.pendiente = False
+                    console.print("Selecciona un proyecto con /proyecto antes de enviar el mensaje.")
+                else:
+                    console.print("Selecciona un proyecto con /proyecto; esto inicia una conversación nueva.")
+                continue
             except (httpx.HTTPError, OSError, ValueError, KeyError, yaml.YAMLError) as e:
                 console.print(c(ROJO, f"No se pudieron preparar las herramientas de archivos: {e}"))
                 sesion.resultado = "error de conexión" if isinstance(e, httpx.RequestError) else "error de API"
