@@ -1196,13 +1196,13 @@ class _ControlHerramientas:
                     notificar({"evento": "fin", "nombre": nombre, "duracion": time.monotonic() - inicio,
                                "error": True, "resumen": "Error al ejecutar la herramienta."})
                 raise
+            resumen, error = _resumir_herramienta_interna(resultado) if notificar is not None else (None, None)
             if TOOL_CALL_LIMIT_ENABLED and self.total >= MAX_TOOL_CALLS:
                 if not self.cortado:
                     resultado += "\nLímite de llamadas alcanzado; responde con lo que tienes."
                 self.cortado = True
             mensajes.append({"role": "tool", "tool_call_id": identificador, "content": resultado})
             if notificar is not None:
-                resumen, error = _resumir_herramienta_interna(resultado)
                 notificar({"evento": "fin", "nombre": nombre, "duracion": time.monotonic() - inicio,
                            "error": error, "resumen": resumen})
         if self.cortado:
@@ -1214,6 +1214,22 @@ class _ControlHerramientas:
 def _resumir_herramienta_interna(resultado):
     if not isinstance(resultado, str):
         return "Herramienta finalizada.", False
+    if resultado.startswith("Error: Proyecto inválido."):
+        return "Proyecto inválido o no configurado.", True
+    if resultado.startswith("Error: el proyecto ") and "no está indexado" in resultado:
+        return "El proyecto no está indexado.", True
+    if resultado.startswith("Ya hiciste esta llamada"):
+        return "Llamada repetida; no ejecutada.", True
+    if resultado.startswith("Llamada repetida por tercera vez"):
+        return "Llamada repetida; límite alcanzado.", True
+    if resultado.startswith("Límite de llamadas alcanzado"):
+        return "Límite de llamadas alcanzado.", True
+    if resultado.startswith("Error: herramienta bloqueada en modo lectura."):
+        return "Herramienta bloqueada en modo lectura.", True
+    if resultado.startswith("Error: herramienta no permitida"):
+        return "Herramienta no permitida por la skill.", True
+    if resultado.startswith("No ejecutada:"):
+        return "Herramienta no ejecutada.", True
     if resultado.lower().startswith(("error", "no ejecutada", "límite", "llamada repetida", "ya hiciste")):
         return "Herramienta bloqueada o con error.", True
     try:

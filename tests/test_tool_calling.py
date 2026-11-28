@@ -41,6 +41,56 @@ def evento_sse(datos):
 
 
 class ToolCallingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_seguimiento_distingue_proyecto_invalido_y_repeticiones(self):
+        catalogo = main.CatalogoProyectos({"valido": Path("proyecto")}, "valido", True)
+        payload = {"messages": [{"role": "user", "content": "Busca"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True, catalogo=catalogo)
+        control = main._ControlHerramientas(payload, {}, catalogo=catalogo, proyecto="valido")
+        llamada = {"id": "id", "type": "function", "function": {
+            "name": "buscar_codigo", "arguments": '{"consulta":"dato privado","proyecto":"inexistente"}'
+        }}
+        eventos = []
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main.TOOL_REPEAT_DETECTION_ENABLED", True), \
+                 patch("app.main.TOOL_CALL_LIMIT_ENABLED", True):
+                for _ in range(3):
+                    await control.ejecutar(cliente, [llamada], True, notificar=eventos.append)
+        finales = [evento for evento in eventos if evento["evento"] == "fin"]
+        self.assertEqual([evento["resumen"] for evento in finales], [
+            "Proyecto inválido o no configurado.",
+            "Llamada repetida; no ejecutada.",
+            "Llamada repetida; límite alcanzado.",
+        ])
+        self.assertTrue(all(evento["error"] for evento in finales))
+        self.assertNotIn("dato privado", json.dumps(eventos))
+        self.assertNotIn("inexistente", json.dumps(eventos))
+
+    async def test_seguimiento_exito_al_alcanzar_limite_muestra_resultados(self):
+        payload = {"messages": [{"role": "user", "content": "Busca"}]}
+        main._agregar_herramienta_busqueda(payload, {}, codigo=True)
+        control = main._ControlHerramientas(payload, {})
+        llamada = {"id": "id", "type": "function", "function": {
+            "name": "buscar_codigo", "arguments": '{"consulta":"dato"}'
+        }}
+        eventos = []
+        async with httpx.AsyncClient() as cliente:
+            with patch("app.main.TOOL_CALL_LIMIT_ENABLED", True), patch("app.main.MAX_TOOL_CALLS", 1), \
+                 patch("app.main._buscar_codigo_interno", new=AsyncMock(
+                     return_value='{"resultados":[{"ruta":"privado.py"}]}'
+                 )):
+                resultados = await control.ejecutar(cliente, [llamada], True, notificar=eventos.append)
+        self.assertIn("Límite de llamadas", resultados[0]["content"])
+        self.assertEqual(eventos[-1]["resumen"], "1 resultados.")
+        self.assertFalse(eventos[-1]["error"])
+
+    def test_resumen_seguimiento_no_revela_datos_del_proyecto(self):
+        resumen, error = main._resumir_herramienta_interna(
+            "Error: el proyecto privado no está indexado; solicita su indexación explícitamente."
+        )
+        self.assertEqual(resumen, "El proyecto no está indexado.")
+        self.assertTrue(error)
+        self.assertNotIn("privado", resumen)
+
     async def test_seguimiento_stream_muestra_inicio_y_fin_sin_exponer_resultados(self):
         llamada = {"index": 0, "id": "call-1", "type": "function",
                    "function": {"name": "buscar_codigo", "arguments": '{"consulta":"dato privado","limite":3}'}}

@@ -466,6 +466,25 @@ def test_pensamiento_off_oculta_solo_visualizacion(monkeypatch, capsys):
     assert "respuesta" in salida and "razón privada" not in salida and "[pensando]" not in salida
 
 
+def test_seguimiento_separa_razonamiento_y_muestra_causa_segura(capsys):
+    eventos = [
+        {"choices": [{"delta": {"reasoning_content": "Voy a buscar"}}]},
+        {"seguimiento_herramienta": {"evento": "inicio", "nombre": "buscar_codigo"}},
+        {"seguimiento_herramienta": {"evento": "fin", "nombre": "buscar_codigo",
+                                     "resumen": "Proyecto inválido o no configurado.",
+                                     "error": True, "duracion": 0.01}},
+        {"choices": [{"delta": {"reasoning_content": "Debo corregir"}}]},
+        {"choices": [{"delta": {"content": "Listo"}, "finish_reason": "stop"}]},
+    ]
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=_flujo(eventos)))) as cliente:
+        assert chat.responder(cliente, "agente", [{"role": "user", "content": "hola"}]) == "Listo"
+    salida = capsys.readouterr().out
+    assert "Voy a buscar\n[Herramienta] buscar_codigo" in salida
+    assert "[Resultado] Proyecto inválido o no configurado." in salida
+    assert salida.count("[pensando]") == 2
+    assert "[Tiempo] 0.01 s\n[pensando]" in salida
+
+
 @pytest.mark.parametrize("nombre", ["../fuera", r"C:\fuera", "x/y", "CON", "aux", ""])
 def test_guardado_rechaza_nombres_peligrosos(nombre):
     with pytest.raises(ValueError):

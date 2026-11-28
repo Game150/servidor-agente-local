@@ -273,6 +273,9 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                     espera.detener()
                     if seguimiento["evento"] == "inicio":
                         pantalla.detener()
+                        if pensando:
+                            console.print()
+                            pensando = False
                         console.print(Text(f"[Herramienta] {seguimiento['nombre']}"))
                     else:
                         resumen = seguimiento.get("resumen")
@@ -287,7 +290,11 @@ def _respuesta_stream(cliente, agente, mensajes, proyecto=None, herramientas_cha
                         if not re.fullmatch(
                             r"(?:\d+ resultados\.|Herramienta finalizada\.|"
                             r"Herramienta bloqueada o con error\.|Error al ejecutar la herramienta\.|"
-                            r"Operación finalizada\.)", resumen
+                            r"Operación finalizada\.|Proyecto inválido o no configurado\.|"
+                            r"El proyecto no está indexado\.|Llamada repetida; no ejecutada\.|"
+                            r"Llamada repetida; límite alcanzado\.|Límite de llamadas alcanzado\.|"
+                            r"Herramienta bloqueada en modo lectura\.|Herramienta no permitida por la skill\.|"
+                            r"Herramienta no ejecutada\.)", resumen
                         ):
                             resumen = "Error al ejecutar la herramienta." if seguimiento["error"] else "Herramienta finalizada."
                         console.print(Text(f"[Resultado] {resumen}"))

@@ -8,12 +8,16 @@ from starlette.requests import Request
 
 from app import main
 from app.servicios import skills
+from app.servicios.herramientas_chat import herramientas_permitidas
+from app.servicios.payload import construir_payload
 from app.servicios.registro_agentes import _validar_agente
 
 
 @pytest.mark.parametrize(("grupo", "texto", "esperadas"), [
     ("desarrollo", "Explícame el flujo de autenticación", ["explicar-codigo"]),
     ("desarrollo", "¿Dónde se define el router?", ["explicar-codigo"]),
+    ("desarrollo", "Analiza la arquitectura del proyecto", ["explicar-codigo"]),
+    ("desarrollo", "Análisis de la arquitectura MVC", ["explicar-codigo"]),
     ("desarrollo", "Corrige el error de inicio", ["depurar-errores"]),
     ("desarrollo", "Depura este traceback", ["depurar-errores"]),
     ("desarrollo", "Revisa este cambio", ["revisar-codigo"]),
@@ -63,6 +67,26 @@ def test_grupo_base_unica_y_sin_skills():
     otro = {"messages": [{"role": "system", "content": ""}, {"role": "user", "content": "Revisa"}]}
     assert main._preparar_skills(otro, []) == {}
     assert otro["messages"][0]["content"] == ""
+
+
+def test_explicar_codigo_inyecta_flujo_y_herramientas_de_lectura(monkeypatch):
+    monkeypatch.setattr(main, "CODE_SEARCH_ENABLED", True)
+    monkeypatch.setattr(main, "SKILLS_TOOL_FILTER_ENABLED", True)
+    agente = {"perfil_prompt": "desarrollo", "parametros": {}}
+    payload = construir_payload(agente, {
+        "messages": [{"role": "user", "content": "Explica el flujo de autenticación"}],
+    })
+    activas = main._preparar_skills(payload, "desarrollo")
+    locales = herramientas_permitidas(activas, False)
+    main._agregar_herramienta_busqueda(payload, activas, codigo=True, externas_chat=locales)
+
+    sistema = payload["messages"][0]["content"]
+    assert set(activas) == {"explicar-codigo"}
+    assert "confirma cada hallazgo relevante con leer_archivo" in sistema.lower()
+    assert "mismo proyecto activo" in sistema
+    nombres = {herramienta["function"]["name"] for herramienta in payload["tools"]}
+    assert nombres == {"buscar_codigo", "buscar_texto", "listar_archivos", "leer_archivo"}
+    assert "indexar_proyecto" not in nombres
 
 
 def test_auditoria_frontend_aplica_lectura_sin_mutar_catalogo():
