@@ -9,9 +9,6 @@ __pycache__/
 # Configuración local
 .env
 
-# Archivos de la ubicación anterior de skills locales
-/skills/*
-
 # Binarios locales de llama.cpp
 llama-b12600-bin-win-vulkan-x64/
 llama-b12648-bin-win-rocm-10.0-x64

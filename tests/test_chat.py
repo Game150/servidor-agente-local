@@ -1,5 +1,6 @@
 import json
 import io
+import base64
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -375,6 +376,172 @@ def test_reintento_del_cli_reenvia_una_sola_vez_el_mensaje(monkeypatch, capsys):
     salida = capsys.readouterr().out
     assert "quedó pendiente" in salida
     assert "No hay un turno pendiente" in salida
+
+
+@pytest.mark.parametrize(("contenido", "mime"), [
+    (b"\x89PNG\r\n\x1a\ncontenido", "image/png"),
+    (b"\xff\xd8\xffcontenido", "image/jpeg"),
+    (b"RIFF\x04\x00\x00\x00WEBPcontenido", "image/webp"),
+])
+def test_cargar_imagen_con_ruta_con_espacios(tmp_path, contenido, mime):
+    ruta = tmp_path / "con espacios.img"
+    ruta.write_bytes(contenido)
+    parte = chat._cargar_imagen(f'"{ruta}"')
+    assert parte == {"type": "image_url", "image_url": {
+        "url": f"data:{mime};base64,{base64.b64encode(contenido).decode('ascii')}"}}
+
+
+def test_cargar_imagen_rechaza_archivo_invalido_y_grande(tmp_path, monkeypatch):
+    ruta = tmp_path / "imagen"
+    ruta.write_bytes(b"no es imagen")
+    with pytest.raises(ValueError, match="PNG, JPEG o WebP"):
+        chat._cargar_imagen(str(ruta))
+    monkeypatch.setattr(chat, "MAX_IMAGEN", 8)
+    ruta.write_bytes(b"\x89PNG\r\n\x1a\nx")
+    with pytest.raises(ValueError, match="límite"):
+        chat._cargar_imagen(str(ruta))
+    with pytest.raises(OSError):
+        chat._cargar_imagen(str(tmp_path / "inexistente"))
+
+
+def test_permisos_multimodales_usan_texto_y_mantienen_lectura():
+    contexto = {"grupo": "desarrollo", "editar": True}
+    texto = "revisar código"
+    multimodal = [{"type": "text", "text": texto},
+                  {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}]
+    permisos = chat._permisos_chat(contexto, [{"role": "user", "content": texto}])
+    assert chat._permisos_chat(contexto, [{"role": "user", "content": multimodal}]) == permisos
+    assert "editar_archivo" not in permisos
+
+
+def test_comprobar_proyector_remoto_no_busca_archivos_locales(monkeypatch, capsys):
+    monkeypatch.setattr(chat, "URL", "https://ejemplo.invalid")
+    cliente = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"motor": {"extra_args": ["--mmproj", "/ruta/remota.gguf"]}})))
+    with cliente:
+        chat._comprobar_proyector(cliente, "agente")
+    assert "no se puede comprobar" in capsys.readouterr().out
+
+
+def test_comprobar_proyector_local_relativo(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(chat, "URL", "http://127.0.0.1:8000")
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    ruta = tmp_path / "proyector.gguf"
+    ruta.touch()
+    cliente = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"motor": {"extra_args": ["--mmproj=proyector.gguf"]}})))
+    with cliente:
+        chat._comprobar_proyector(cliente, "agente")
+    assert "no se encontró" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("respuesta", [
+    {"motor": {"extra_args": ["--mmproj"]}},
+    {"motor": {"extra_args": ["--mmproj="]}},
+    {"motor": {}},
+    [],
+])
+def test_comprobar_proyector_rechaza_configuracion_invalida(respuesta):
+    cliente = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=respuesta)))
+    with cliente, pytest.raises(ValueError):
+        chat._comprobar_proyector(cliente, "agente")
+
+
+def test_imagen_cli_reintento_compactacion_y_siguiente_turno(tmp_path, monkeypatch):
+    ruta = tmp_path / "imagen con espacios.png"
+    ruta.write_bytes(b"\x89PNG\r\n\x1a\nimagen")
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda _: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda *args: None)
+    peticiones = []
+
+    def servidor(request):
+        if request.url.path == "/agents/agente":
+            return httpx.Response(200, json={"motor": {"extra_args": []}})
+        peticiones.append(json.loads(request.content))
+        if len(peticiones) == 1:
+            return httpx.Response(503, text="no disponible")
+        eventos = []
+        if len(peticiones) == 2:
+            eventos.append({"contexto_compactado": {"messages": peticiones[-1]["messages"]}})
+        eventos.append({"choices": [{"delta": {"content": "Listo"}, "finish_reason": "stop"}]})
+        return httpx.Response(200, text=_flujo(eventos))
+
+    cliente = httpx.Client(transport=httpx.MockTransport(servidor))
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter([f'/imagen "{ruta}"', "¿Qué muestra?", "/reintentar", "continúa", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert len(peticiones) == 3
+    primero = peticiones[0]["messages"]
+    assert primero == peticiones[1]["messages"]
+    assert primero[0]["content"][0] == {"type": "text", "text": "¿Qué muestra?"}
+    assert primero[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert peticiones[2]["messages"][:2] == primero + [{"role": "assistant", "content": "Listo"}]
+
+
+def test_imagen_cancelada_o_invalida_no_altera_historial(tmp_path, monkeypatch):
+    ruta = tmp_path / "imagen.png"
+    ruta.write_bytes(b"\x89PNG\r\n\x1a\nimagen")
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda _: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda *args: None)
+    recibidos = []
+    monkeypatch.setattr(chat, "responder", lambda cliente, agente, mensajes, *args, **kwargs:
+                        recibidos.append(list(mensajes)) or "listo")
+    monkeypatch.setattr(chat, "_comprobar_proyector", lambda *args: None)
+    entradas = iter([f"/imagen {ruta}", "/cancelar", "/imagen no-existe",
+                     f"/imagen {ruta}", "", "hola", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert recibidos == [[{"role": "user", "content": "hola"}]]
+
+
+def test_imagen_con_fallo_de_api_no_altera_historial(tmp_path, monkeypatch, capsys):
+    ruta = tmp_path / "imagen.png"
+    ruta.write_bytes(b"\x89PNG\r\n\x1a\nimagen")
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda _: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda *args: None)
+    recibidos = []
+    monkeypatch.setattr(chat, "responder", lambda cliente, agente, mensajes, *args, **kwargs:
+                        recibidos.append(list(mensajes)) or "listo")
+    cliente = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+    monkeypatch.setattr(chat.httpx, "Client", lambda **kwargs: cliente)
+    entradas = iter([f'/imagen "{ruta}"', "hola", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert recibidos == [[{"role": "user", "content": "hola"}]]
+    assert "No se pudo preparar la imagen" in capsys.readouterr().out
+
+
+def test_imagen_guardada_y_recuperada(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat, "DIRECTORIO_CONVERSACIONES", tmp_path)
+    mensajes = [{"role": "user", "content": [
+        {"type": "text", "text": "describe"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2Vu"}}]}]
+    sesion = chat.EstadoSesion(pendiente=True)
+    chat.guardar_conversacion("imagen", "agente", None, mensajes, sesion)
+    assert chat.cargar_conversacion("imagen")["mensajes"] == mensajes
+    assert chat._imagen_en_historial(mensajes)
+
+
+def test_cli_confirma_antes_de_guardar_imagen(tmp_path, monkeypatch):
+    ruta = tmp_path / "imagen.png"
+    ruta.write_bytes(b"\x89PNG\r\n\x1a\nimagen")
+    monkeypatch.setattr(chat, "DIRECTORIO_CONVERSACIONES", tmp_path)
+    monkeypatch.setattr(chat, "configurar_terminal", lambda: None)
+    monkeypatch.setattr(chat, "elegir_agente", lambda _: "agente")
+    monkeypatch.setattr(chat, "preparar_herramientas", lambda *args: None)
+    monkeypatch.setattr(chat, "_comprobar_proyector", lambda *args: None)
+    monkeypatch.setattr(chat, "_catalogo_api", lambda _: {"predeterminado": "proyecto"})
+    monkeypatch.setattr(chat, "responder", lambda *args, **kwargs: "listo")
+    entradas = iter([f'/imagen "{ruta}"', "describe", "/guardar cancelada", "n",
+                     "/guardar aceptada", "s", "/salir"])
+    monkeypatch.setattr("builtins.input", lambda *args: next(entradas))
+    chat.main()
+    assert not (tmp_path / "cancelada.json").exists()
+    assert chat._imagen_en_historial(chat.cargar_conversacion("aceptada")["mensajes"])
 
 
 def test_reintento_conserva_cadena_y_no_repite_herramienta(monkeypatch, capsys):

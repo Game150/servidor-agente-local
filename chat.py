@@ -1,4 +1,5 @@
 import argparse
+import base64
 import difflib
 import json
 import math
@@ -38,6 +39,7 @@ ESTILOS = {
     "1;32": "bold green",
 }
 DIRECTORIO_CONVERSACIONES = Path.home() / ".servidor-agente-local" / "conversaciones"
+MAX_IMAGEN = 8 * 1024 * 1024
 
 
 @dataclass
@@ -473,6 +475,7 @@ def preparar_herramientas(cliente, agente, proyecto):
 def _permisos_chat(contexto, mensajes):
     from app.nucleo.config import CODE_SEARCH_ENABLED, WEB_SEARCH_ENABLED
     from app.servicios.herramientas_chat import herramientas_permitidas
+    from app.servicios.payload import _texto
     from app.servicios.skills import elegir_skills, listar_skills
 
     grupo = contexto["grupo"]
@@ -482,9 +485,10 @@ def _permisos_chat(contexto, mensajes):
         disponibles.update(("buscar_codigo", "indexar_proyecto"))
     if WEB_SEARCH_ENABLED:
         disponibles.add("buscar_en_web")
-    texto = next((m.get("content", "") for m in reversed(mensajes) if m.get("role") == "user"), "")
-    if not isinstance(texto, str):
-        raise ValueError("El mensaje del usuario debe ser texto.")
+    contenido = next((m.get("content", "") for m in reversed(mensajes) if m.get("role") == "user"), "")
+    if not isinstance(contenido, (str, list)):
+        raise ValueError("El mensaje del usuario debe ser texto o contenido multimodal.")
+    texto = _texto(contenido)
     skills = catalogo.get("skills", {})
     elegidas = elegir_skills(texto[:2000], skills, disponibles)
     activas = {nombre: dict(skills[nombre]) for nombre, _ in elegidas}
@@ -916,6 +920,71 @@ def _leer_multilinea():
         return None
 
 
+def _imagen_en_historial(mensajes):
+    return any(
+        isinstance(mensaje.get("content"), list) and any(
+            isinstance(parte, dict) and parte.get("type") == "image_url"
+            for parte in mensaje["content"]
+        )
+        for mensaje in mensajes if isinstance(mensaje, dict)
+    )
+
+
+def _cargar_imagen(ruta):
+    ruta = ruta.strip()
+    if len(ruta) >= 2 and ruta[0] == ruta[-1] and ruta[0] in ('"', "'"):
+        ruta = ruta[1:-1]
+    if not ruta:
+        raise ValueError("Indica la ruta de una imagen.")
+    with Path(ruta).expanduser().open("rb") as archivo:
+        contenido = archivo.read(MAX_IMAGEN + 1)
+    if len(contenido) > MAX_IMAGEN:
+        raise ValueError("La imagen supera el límite de 8 MiB.")
+    if contenido.startswith(b"\x89PNG\r\n\x1a\n"):
+        tipo = "image/png"
+    elif contenido.startswith(b"\xff\xd8\xff"):
+        tipo = "image/jpeg"
+    elif contenido.startswith(b"RIFF") and contenido[8:12] == b"WEBP":
+        tipo = "image/webp"
+    else:
+        raise ValueError("La imagen debe ser PNG, JPEG o WebP.")
+    datos = base64.b64encode(contenido).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{tipo};base64,{datos}"}}
+
+
+def _comprobar_proyector(cliente, agente):
+    respuesta = cliente.get(f"{URL}/agents/{quote(agente, safe='')}", headers=CABECERAS, timeout=5.0)
+    respuesta.raise_for_status()
+    datos = respuesta.json()
+    motor = datos.get("motor") if isinstance(datos, dict) else None
+    argumentos = motor.get("extra_args") if isinstance(motor, dict) else None
+    if not isinstance(argumentos, list) or not all(isinstance(valor, str) for valor in argumentos):
+        raise ValueError("La API no informó la configuración del motor del agente.")
+    proyector = None
+    for indice, argumento in enumerate(argumentos):
+        if argumento == "--mmproj":
+            if indice + 1 == len(argumentos) or not argumentos[indice + 1] or argumentos[indice + 1].startswith("--"):
+                raise ValueError("El agente tiene --mmproj sin una ruta válida.")
+            proyector = argumentos[indice + 1]
+        elif argumento.startswith("--mmproj="):
+            proyector = argumento.partition("=")[2]
+            if not proyector:
+                raise ValueError("El agente tiene --mmproj sin una ruta válida.")
+    if not proyector:
+        console.print("Aviso: el agente no declara --mmproj; no se puede confirmar que admita imágenes.")
+    elif urlsplit(URL).hostname in ("localhost", "127.0.0.1", "::1"):
+        from app.nucleo.config import BASE_DIR
+
+        ruta = Path(proyector)
+        if not ruta.is_absolute():
+            ruta = BASE_DIR / ruta
+        if not ruta.is_file():
+            console.print("Aviso: no se encontró localmente el proyector configurado; comprueba el servidor.")
+    else:
+        console.print("Aviso: no se puede comprobar el archivo del proyector en la API remota.")
+    console.print("La compatibilidad real del modelo y el proyector la comprueba el motor al procesar la imagen.")
+
+
 def main(esperar_servidor=False):
     global CABECERAS
     configurar_terminal()
@@ -963,6 +1032,7 @@ def main(esperar_servidor=False):
                       "/proyectos lista los proyectos, /proyecto cambia de proyecto y /salir cierra.\n"
                       "/projectos y /projecto son alias. /estado muestra la sesión; /reintentar reanuda "
                       "el turno pendiente; /multiline inicia entrada multilínea (/fin o /cancelar).\n"
+                      "/imagen ruta adjunta una imagen y pide una pregunta.\n"
                       "/guardar nombre y /cargar nombre gestionan conversaciones; "
                       "/pensamiento on|off controla su visualización."))
                 continue
@@ -1002,6 +1072,13 @@ def main(esperar_servidor=False):
                 try:
                     ruta = _ruta_conversacion(partes[1])
                     _comprobar_ruta_local(ruta)
+                    if _imagen_en_historial(mensajes):
+                        confirmar = console.input(
+                            "El archivo guardará las imágenes sin cifrar. ¿Continuar? [s/N]: ", markup=False
+                        )
+                        if confirmar.strip().casefold() not in ("s", "si", "sí"):
+                            console.print("Guardado cancelado.")
+                            continue
                     if ruta.exists() and console.input("La conversación ya existe. ¿Reemplazarla? [s/N]: ",
                                                        markup=False).strip().casefold() not in ("s", "si", "sí"):
                         console.print("Guardado cancelado.")
@@ -1074,6 +1151,7 @@ def main(esperar_servidor=False):
                 continue
             reintento = comando == "/reintentar" and len(partes) == 1
             multilinea = comando == "/multiline" and len(partes) == 1
+            imagen = comando == "/imagen"
             if reintento:
                 if not sesion.pendiente:
                     console.print("No hay un turno pendiente para reintentar.")
@@ -1086,9 +1164,34 @@ def main(esperar_servidor=False):
                 entrada = _leer_multilinea()
                 if entrada is None or not entrada:
                     continue
+            elif imagen:
+                if sesion.pendiente:
+                    console.print("Hay un turno pendiente. Usa /reintentar o /nuevo.")
+                    continue
+                if len(partes) != 2:
+                    console.print('Usa /imagen "ruta de la imagen".')
+                    continue
+                try:
+                    adjunto = _cargar_imagen(partes[1])
+                    _comprobar_proyector(cliente, agente)
+                    console.print("La imagen se enviará al servidor configurado en SERVIDOR_URL.")
+                    pregunta = console.input("Pregunta sobre la imagen (/cancelar para cancelar): ", markup=False)
+                    if pregunta.strip() == "/cancelar":
+                        console.print("Imagen cancelada.")
+                        continue
+                    if not pregunta.strip():
+                        console.print("Escribe una pregunta para enviar la imagen.")
+                        continue
+                    entrada = [{"type": "text", "text": pregunta}, adjunto]
+                except (OSError, ValueError, httpx.HTTPError) as error:
+                    console.print(c(ROJO, f"No se pudo preparar la imagen: {error}"))
+                    continue
+                except (KeyboardInterrupt, EOFError):
+                    console.print("\nImagen cancelada.")
+                    continue
             elif entrada.startswith("/"):
                 comandos = ("/ayuda", "/nuevo", "/agente", "/proyectos", "/proyecto", "/salir",
-                            "/estado", "/reintentar", "/multiline", "/guardar", "/cargar", "/pensamiento")
+                            "/estado", "/reintentar", "/multiline", "/imagen", "/guardar", "/cargar", "/pensamiento")
                 sugerencias = difflib.get_close_matches(comando, comandos, n=1, cutoff=0.6)
                 mensaje = "Comando desconocido. Usa /ayuda."
                 if sugerencias:
