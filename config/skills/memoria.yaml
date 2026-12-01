@@ -1,0 +1,10 @@
+id: memoria
+nombre: Memoria del agente
+descripcion: Buscar y guardar recuerdos persistentes del agente.
+instrucciones: >
+  Usa memoria_buscar antes de afirmar que no recuerdas una preferencia relevante.
+  Guarda solo hechos o preferencias útiles si la persona pide recordarlos.
+herramientas:
+  - memoria_buscar
+  - memoria_guardar
+habilitada: true

@@ -1,0 +1,33 @@
+# Configuración de Qwen 3.5 4B; la ruta es relativa a MODELOS_DIR.
+id: mi-agente
+modelo: 'Qwen\qwen3.5-4b-Q4_K_M.gguf'
+perfil_prompt: desarrollo
+system_prompt: |
+  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
+  aproxima al límite.
+forzar_parametros: false
+parametros:
+  max_tokens: 4096
+  reasoning_budget_tokens: 512
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 20
+  min_p: 0.0
+  presence_penalty: 0.0
+  repeat_penalty: 1.0
+motor:
+  ctx_size: 32768
+  batch_size: 2048
+  ubatch_size: 1024
+  parallel: 1
+  gpu_layers: 99
+  cache_type_k: q8_0
+  cache_type_v: q8_0
+  flash_attn: "on"
+  threads: 6
+  threads_batch: 8
+  extra_args:
+    - "--load-mode"
+    - "dio"
+    - "--jinja"
+    - "--no-webui"

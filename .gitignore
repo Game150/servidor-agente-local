@@ -1,1 +1,12 @@
+# Caché de Python
+__pycache__/
+*.py[cod]
+
+# Caché centralizada
+.cache/
+
+# Datos locales y logs de ejecución
+data/
+logs/
+
 llama-b12648-bin-win-rocm-10.0-x64
