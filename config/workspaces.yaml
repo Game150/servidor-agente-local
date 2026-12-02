@@ -1,0 +1,7 @@
+workspaces:
+  - id: apps-web
+    nombre: Apps Web
+    ruta: ../../../../apps-web
+  - id: minecraft-servers
+    nombre: Minecraft Servers
+    ruta: ../../../../minecraft-servers

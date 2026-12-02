@@ -4,3 +4,5 @@ PyYAML
 mcp>=1.30,<2
 pydantic>=2.11,<3
 psutil>=6,<8
+regex>=2024.11.6
+rich>=13.7

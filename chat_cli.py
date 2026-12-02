@@ -1,0 +1,776 @@
+"""CLI interactivo para conversar con la API local."""
+
+import argparse
+import difflib
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass
+from urllib.parse import quote
+
+import httpx
+from rich.console import Console
+from rich.live import Live
+from rich.markdown import Markdown
+from rich.markup import escape
+from rich.panel import Panel
+from rich.prompt import Prompt
+from rich.table import Table
+from rich.text import Text
+
+
+URL_PREDETERMINADA = "http://127.0.0.1:8000"
+console = Console(no_color=bool(os.environ.get("NO_COLOR")))
+
+
+class ErrorCLI(Exception):
+    """Error legible del cliente CLI o de su contrato con la API."""
+
+
+class ErrorAutenticacion(ErrorCLI):
+    """La API rechazó o requiere una clave."""
+
+
+@dataclass(frozen=True)
+class EventoSSE:
+    nombre: str
+    datos: str
+
+
+@dataclass(frozen=True)
+class ResultadoFlujo:
+    texto: str
+    mensajes_compactados: list[dict] | None
+    uso: dict | None
+    motivo_fin: str | None
+
+
+def iterar_eventos_sse(lineas):
+    """Agrupa líneas SSE en eventos, respetando varios campos data."""
+    nombre = "message"
+    datos = []
+    for linea in lineas:
+        if not linea:
+            if datos:
+                yield EventoSSE(nombre, "\n".join(datos))
+            nombre = "message"
+            datos = []
+            continue
+        if linea.startswith(":"):
+            continue
+        campo, separador, valor = linea.partition(":")
+        if separador and valor.startswith(" "):
+            valor = valor[1:]
+        if campo == "event":
+            nombre = valor or "message"
+        elif campo == "data":
+            datos.append(valor)
+    if datos:
+        yield EventoSSE(nombre, "\n".join(datos))
+
+
+def construir_solicitud(agente, mensajes, skills=None, workspace_id=None, compactar=False):
+    """Construye la solicitud compatible con el contrato de chat de la API."""
+    cuerpo = {
+        "model": agente,
+        "messages": [dict(mensaje) for mensaje in mensajes],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if skills is not None:
+        cuerpo["skills"] = list(skills)
+    if workspace_id is not None:
+        cuerpo["workspace_id"] = workspace_id
+    if compactar:
+        cuerpo["compactar_contexto"] = True
+    return cuerpo
+
+
+class ClienteAPI:
+    """Cliente HTTP de solo chat; nunca inicia ni detiene el motor."""
+
+    def __init__(self, base_url, api_key=None, transport=None):
+        try:
+            url = httpx.URL(base_url)
+        except (TypeError, ValueError) as error:
+            raise ErrorCLI("La URL del servidor no es válida.") from error
+        if (
+            url.scheme not in ("http", "https") or not url.host or url.query or url.fragment
+            or url.username or url.password
+        ):
+            raise ErrorCLI("La URL debe ser HTTP(S), sin credenciales, query ni fragmento.")
+        self.base_url = str(url).rstrip("/")
+        cabeceras = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._http = httpx.Client(
+            headers=cabeceras,
+            timeout=httpx.Timeout(None, connect=5.0),
+            transport=transport,
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, tipo, valor, traza):
+        self.close()
+
+    def close(self):
+        self._http.close()
+
+    def obtener_json(self, ruta):
+        try:
+            respuesta = self._http.get(self.base_url + ruta, timeout=5.0)
+            respuesta.raise_for_status()
+            datos = respuesta.json()
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 401:
+                raise ErrorAutenticacion(self._detalle_error(error.response)) from error
+            raise ErrorCLI(self._detalle_error(error.response)) from error
+        except httpx.RequestError as error:
+            raise ErrorCLI(f"No se pudo conectar con {self.base_url}: {error}") from error
+        except ValueError as error:
+            raise ErrorCLI("La API devolvió una respuesta JSON inválida.") from error
+        if not isinstance(datos, dict):
+            raise ErrorCLI("La API devolvió una respuesta JSON inválida.")
+        return datos
+
+    def completar_stream(self, cuerpo, al_recibir_texto):
+        """Consume SSE de chat y devuelve solo el estado final validado."""
+        try:
+            with self._http.stream(
+                "POST", self.base_url + "/v1/chat/completions", json=cuerpo,
+            ) as respuesta:
+                if respuesta.status_code >= 400:
+                    respuesta.read()
+                    raise ErrorCLI(self._detalle_error(respuesta))
+                if "text/event-stream" not in respuesta.headers.get("content-type", "").lower():
+                    raise ErrorCLI("La API no devolvió un flujo SSE.")
+
+                texto = []
+                mensajes_compactados = None
+                uso = None
+                motivo_fin = None
+                terminado = False
+                for evento in iterar_eventos_sse(respuesta.iter_lines()):
+                    if evento.datos == "[DONE]":
+                        terminado = True
+                        break
+                    try:
+                        datos = json.loads(evento.datos)
+                    except json.JSONDecodeError as error:
+                        raise ErrorCLI("La API envió un evento SSE inválido.") from error
+                    if not isinstance(datos, dict):
+                        raise ErrorCLI("La API envió un evento SSE inválido.")
+                    if "error" in datos:
+                        detalle = datos["error"]
+                        if isinstance(detalle, dict):
+                            detalle = detalle.get("message", "Error de la API.")
+                        raise ErrorCLI(f"Error de la API: {detalle}")
+                    if evento.nombre == "contexto_compactado":
+                        historial = datos.get("messages")
+                        if not isinstance(historial, list) or not all(
+                            isinstance(mensaje, dict) for mensaje in historial
+                        ):
+                            raise ErrorCLI("La API devolvió un historial compactado inválido.")
+                        mensajes_compactados = historial
+                        continue
+                    if isinstance(datos.get("usage"), dict):
+                        uso = datos["usage"]
+                    elecciones = datos.get("choices")
+                    if elecciones == [] or (
+                        elecciones is None and isinstance(datos.get("usage"), dict)
+                    ):
+                        continue
+                    if not isinstance(elecciones, list) or not elecciones or not isinstance(
+                        elecciones[0], dict,
+                    ):
+                        raise ErrorCLI("La API envió un evento SSE sin choices válidas.")
+                    eleccion = elecciones[0]
+                    delta = eleccion.get("delta")
+                    if not isinstance(delta, dict):
+                        raise ErrorCLI("La API envió un delta SSE inválido.")
+                    if delta.get("tool_calls"):
+                        raise ErrorCLI(
+                            "La API devolvió llamadas de herramientas externas; el CLI no las ejecuta."
+                        )
+                    fragmento = delta.get("content")
+                    if fragmento is not None:
+                        if not isinstance(fragmento, str):
+                            raise ErrorCLI("La API envió contenido SSE inválido.")
+                        texto.append(fragmento)
+                        al_recibir_texto(fragmento)
+                    motivo = eleccion.get("finish_reason")
+                    if motivo is not None:
+                        if not isinstance(motivo, str):
+                            raise ErrorCLI("La API envió un motivo de finalización inválido.")
+                        motivo_fin = motivo
+                if not terminado:
+                    raise ErrorCLI("La API cerró el flujo SSE antes de [DONE].")
+                return ResultadoFlujo(
+                    "".join(texto), mensajes_compactados, uso, motivo_fin,
+                )
+        except httpx.HTTPError as error:
+            raise ErrorCLI(f"Error de conexión durante el chat: {error}") from error
+
+    @staticmethod
+    def _detalle_error(respuesta):
+        try:
+            datos = respuesta.json()
+        except ValueError:
+            return f"Error HTTP {respuesta.status_code}: {respuesta.text[:300]}"
+        error = datos.get("error") if isinstance(datos, dict) else None
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            detalle = error["message"]
+        elif isinstance(error, str):
+            detalle = error
+        else:
+            detalle = f"Error HTTP {respuesta.status_code}."
+        return f"Error HTTP {respuesta.status_code}: {detalle}"
+
+
+class SalidaMarkdown:
+    """Actualiza Markdown mientras llegan fragmentos del asistente."""
+
+    def __init__(self):
+        self.texto = ""
+        self.vivo = None
+
+    def agregar(self, fragmento):
+        self.texto += fragmento
+        if not console.is_terminal:
+            return
+        renderizado = Markdown(self.texto, code_theme="monokai")
+        if self.vivo is None:
+            self.vivo = Live(
+                renderizado, console=console, refresh_per_second=8,
+                vertical_overflow="crop",
+            )
+            self.vivo.start()
+        else:
+            self.vivo.update(renderizado, refresh=True)
+
+    def cerrar(self):
+        if self.vivo is not None:
+            self.vivo.stop()
+            self.vivo = None
+        elif self.texto:
+            console.print(Markdown(self.texto, code_theme="monokai"))
+
+
+class ChatCLI:
+    """REPL para API: skills y herramientas permanecen bajo control del servidor."""
+
+    def __init__(self, api, agente_solicitado=None, workspace_id=None, skills_solicitadas=None):
+        self.api = api
+        self.agente_solicitado = agente_solicitado
+        self.workspace_id = workspace_id
+        self.skills_solicitadas = skills_solicitadas
+        self.agentes = []
+        self.agente = None
+        self.datos_agente = {}
+        self.catalogo_skills = {}
+        self.skills_override = None
+        self.mensajes = []
+        self.pendiente = False
+        self.compactar = False
+        self.ultima_duracion = None
+        self.ultimo_uso = None
+
+    def ejecutar(self):
+        self.agentes = self._cargar_agentes()
+        self.agente = self._elegir_agente(self.agente_solicitado)
+        if self.agente is None:
+            console.print("Inicio cancelado.")
+            return
+        self._cargar_datos_agente()
+        self._actualizar_skills()
+        if self.skills_solicitadas is not None:
+            self.skills_override = self._validar_skills(self.skills_solicitadas)
+        if self.workspace_id is not None:
+            self._validar_workspace(self.workspace_id)
+        console.print(Panel.fit(
+            f"[bold magenta]servidor-agente-local[/bold magenta]\n"
+            f"[dim]{escape(self.api.base_url)}[/dim]",
+            border_style="magenta",
+        ))
+        self._mostrar_seleccion()
+        console.print(
+            "[dim]Usa /paste para mensajes multilínea y /help para ver los comandos. "
+            "El primer mensaje puede cargar el motor.[/dim]"
+        )
+
+        while True:
+            try:
+                entrada = Prompt.ask("\n[bold green]>[/bold green]")
+            except (EOFError, KeyboardInterrupt):
+                console.print("\nSesión cerrada.")
+                return
+            texto = entrada.strip()
+            if not texto:
+                continue
+            if texto.startswith("/"):
+                try:
+                    if not self._comando(texto):
+                        return
+                except KeyboardInterrupt:
+                    console.print("\nComando cancelado.")
+                continue
+            self._enviar_mensaje(entrada)
+
+    def _enviar_mensaje(self, texto):
+        if self.pendiente:
+            console.print("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            return
+        if self._requiere_workspace() and not self.workspace_id:
+            console.print("La skill de archivos requiere un workspace. Usa /workspace.")
+            return
+        self.mensajes.append({"role": "user", "content": texto})
+        self.pendiente = True
+        self._enviar_turno()
+
+    def _pegar_mensaje(self):
+        if self.pendiente:
+            console.print("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            return
+        if self._requiere_workspace() and not self.workspace_id:
+            console.print("La skill de archivos requiere un workspace. Usa /workspace.")
+            return
+        console.print("Escribe o pega el mensaje; /fin en una línea lo envía y /cancelar lo descarta.")
+        lineas = []
+        try:
+            while True:
+                linea = console.input()
+                if linea in ("/cancel", "/cancelar"):
+                    console.print("Mensaje descartado.")
+                    return
+                if linea in ("/end", "/fin"):
+                    break
+                lineas.append(linea)
+        except (EOFError, KeyboardInterrupt):
+            console.print("\nMensaje descartado.")
+            return
+        texto = "\n".join(lineas)
+        if not texto.strip():
+            console.print("El mensaje está vacío.")
+            return
+        self._enviar_mensaje(texto)
+
+    def _cargar_agentes(self):
+        datos = self.api.obtener_json("/v1/models")
+        agentes = datos.get("data")
+        if not isinstance(agentes, list) or not all(
+            isinstance(agente, dict) and isinstance(agente.get("id"), str)
+            for agente in agentes
+        ):
+            raise ErrorCLI("La API devolvió un catálogo de agentes inválido.")
+        if not agentes:
+            raise ErrorCLI("No hay agentes configurados en la API.")
+        return agentes
+
+    def _elegir_agente(self, solicitado=None):
+        if solicitado is not None:
+            if not any(item["id"] == solicitado for item in self.agentes):
+                raise ErrorCLI(f"No existe el agente '{solicitado}'.")
+            return solicitado
+        tabla = Table(title="Agentes", show_header=True)
+        tabla.add_column("#", style="green")
+        tabla.add_column("ID")
+        for indice, item in enumerate(self.agentes, 1):
+            tabla.add_row(str(indice), Text(item["id"]))
+        console.print(tabla)
+        return self._elegir_id(self.agentes, "Agente")
+
+    @staticmethod
+    def _elegir_id(elementos, nombre):
+        while True:
+            eleccion = Prompt.ask(
+                f"{nombre} (número o ID; Enter o /cancelar para cancelar)", default="",
+                show_default=False,
+            ).strip()
+            if not eleccion or eleccion in ("/cancel", "/cancelar"):
+                return None
+            if eleccion.isdigit() and 1 <= int(eleccion) <= len(elementos):
+                return elementos[int(eleccion) - 1]["id"]
+            if any(item["id"] == eleccion for item in elementos):
+                return eleccion
+            console.print("Selecciona un número o ID de la lista, o cancela con Enter.")
+
+    def _cargar_datos_agente(self, agente=None):
+        identificador = agente if agente is not None else self.agente
+        datos = self.api.obtener_json("/agents/" + quote(identificador, safe=""))
+        skills = datos.get("skills", [])
+        if datos.get("id") != identificador or not isinstance(skills, list) or not all(
+            isinstance(skill, str) for skill in skills
+        ):
+            raise ErrorCLI("La API devolvió una configuración de agente inválida.")
+        self.datos_agente = datos
+        self.skills_override = None
+
+    def _actualizar_skills(self):
+        datos = self.api.obtener_json("/agent/skills")
+        skills = datos.get("skills")
+        if not isinstance(skills, list) or not all(
+            isinstance(skill, dict)
+            and isinstance(skill.get("id"), str)
+            and isinstance(skill.get("nombre"), str)
+            and isinstance(skill.get("habilitada"), bool)
+            and isinstance(skill.get("herramientas"), list)
+            and all(isinstance(nombre, str) for nombre in skill["herramientas"])
+            for skill in skills
+        ):
+            raise ErrorCLI("La API devolvió un catálogo de skills inválido.")
+        self.catalogo_skills = {skill["id"]: skill for skill in skills}
+
+    def _validar_skills(self, ids):
+        if len(ids) > 2 or len(set(ids)) != len(ids):
+            raise ErrorCLI("Puedes activar como máximo dos skills distintas.")
+        for identificador in ids:
+            skill = self.catalogo_skills.get(identificador)
+            if skill is None:
+                raise ErrorCLI(f"No existe la skill '{identificador}'.")
+            if not skill["habilitada"]:
+                raise ErrorCLI(f"La skill '{identificador}' está deshabilitada en el servidor.")
+        return list(ids)
+
+    def _skills_activas(self):
+        return self.datos_agente.get("skills", []) if self.skills_override is None else self.skills_override
+
+    def _requiere_workspace(self):
+        return any(
+            nombre.startswith("archivos_")
+            for identificador in self._skills_activas()
+            for nombre in self.catalogo_skills.get(identificador, {}).get("herramientas", [])
+        )
+
+    def _validar_workspace(self, identificador):
+        datos = self.api.obtener_json("/agent/workspaces")
+        workspaces = datos.get("workspaces")
+        if not isinstance(workspaces, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("id"), str)
+            for item in workspaces
+        ):
+            raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
+        if not any(item["id"] == identificador for item in workspaces):
+            raise ErrorCLI(f"No existe el workspace '{identificador}'.")
+
+    def _mostrar_seleccion(self):
+        console.print(
+            f"[bold cyan]Agente:[/bold cyan] {escape(self.agente)}"
+            f"  [bold cyan]Workspace:[/bold cyan] {escape(self.workspace_id or 'ninguno')}"
+        )
+        activas = ", ".join(self._skills_activas()) or "ninguna"
+        console.print(f"[bold cyan]Skills:[/bold cyan] {escape(activas)}")
+        if self.workspace_id and not self._requiere_workspace():
+            console.print(
+                "[yellow]El workspace no da acceso a archivos por sí solo. "
+                "Activa la skill archivos con /habilidades.[/yellow]"
+            )
+
+    def _enviar_turno(self):
+        cuerpo = construir_solicitud(
+            self.agente,
+            self.mensajes,
+            skills=self.skills_override,
+            workspace_id=self.workspace_id,
+            compactar=self.compactar,
+        )
+        salida = SalidaMarkdown()
+        inicio = time.monotonic()
+        self.ultimo_uso = None
+        espera = console.status("Esperando respuesta de la API...", spinner="dots")
+        espera.start()
+        try:
+            resultado = self.api.completar_stream(cuerpo, salida.agregar)
+        except KeyboardInterrupt:
+            console.print("\nTurno interrumpido; comprueba posibles efectos de skills antes de /retry.")
+            return
+        except ErrorCLI as error:
+            console.print(f"[bold red]{escape(str(error))}[/bold red]")
+            console.print("El mensaje sigue pendiente; revisa el estado antes de usar /retry.")
+            return
+        finally:
+            espera.stop()
+            salida.cerrar()
+            self.ultima_duracion = time.monotonic() - inicio
+
+        self.ultimo_uso = resultado.uso
+        if resultado.motivo_fin == "length":
+            console.print("[yellow]Respuesta incompleta: se alcanzó el límite de tokens.[/yellow]")
+            console.print("El mensaje sigue pendiente; /retry puede volver a ejecutar skills.")
+            return
+        if not resultado.texto.strip():
+            console.print("La API no devolvió texto final; el mensaje sigue pendiente.")
+            return
+        if resultado.mensajes_compactados is not None:
+            self.mensajes = resultado.mensajes_compactados
+        self.mensajes.append({"role": "assistant", "content": resultado.texto})
+        self.pendiente = False
+        tokens = resultado.uso.get("total_tokens") if resultado.uso else None
+        resumen = f"{self.ultima_duracion:.1f} s"
+        if type(tokens) is int:
+            resumen += f"  ·  {tokens} tokens"
+        console.print(f"[dim]{resumen}[/dim]")
+
+    def _comando(self, entrada):
+        comando, _, argumento = entrada.partition(" ")
+        argumento = argumento.strip()
+        alias = {
+            "/quit": "/exit", "/clear": "/new",
+            "/ayuda": "/help", "/salir": "/exit", "/nuevo": "/new",
+            "/descartar": "/discard", "/reintentar": "/retry", "/agente": "/agent",
+            "/pegar": "/paste", "/habilidades": "/skills", "/espacio": "/workspace",
+            "/compactar": "/compact", "/estado": "/status",
+        }
+        comando = alias.get(comando, comando)
+        try:
+            if comando == "/help":
+                self._ayuda()
+            elif comando == "/exit":
+                if self.mensajes and not self._confirmar(
+                    "¿Salir? Se perderá el historial y cualquier turno pendiente."
+                ):
+                    return True
+                return False
+            elif comando == "/new":
+                if self.mensajes and not self._confirmar("¿Borrar toda la conversación?"):
+                    return True
+                self.mensajes = []
+                self.pendiente = False
+                self.ultimo_uso = None
+                self.ultima_duracion = None
+                console.print("Conversación nueva.")
+            elif comando == "/discard":
+                if not self.pendiente:
+                    console.print("No hay un turno pendiente para descartar.")
+                elif self._confirmar("¿Descartar el mensaje pendiente? Las skills ya ejecutadas no se deshacen."):
+                    self.mensajes.pop()
+                    self.pendiente = False
+                    console.print("Turno descartado; se conservó el historial anterior.")
+            elif comando == "/retry":
+                if argumento or not self.pendiente:
+                    console.print("No hay un turno pendiente para reintentar.")
+                elif self._confirmar(
+                    "Se usarán las opciones actuales y la API podría repetir skills. ¿Reintentar?"
+                ):
+                    self._enviar_turno()
+            elif comando == "/agent":
+                if self.pendiente:
+                    console.print("Resuelve el turno pendiente con /retry o /discard antes de cambiar de agente.")
+                else:
+                    self._cambiar_agente(argumento or None)
+            elif comando == "/paste":
+                if argumento:
+                    console.print("Usa /paste sin argumentos.")
+                else:
+                    self._pegar_mensaje()
+            elif comando == "/skills":
+                self._comando_skills(argumento)
+            elif comando == "/workspace":
+                self._comando_workspace(argumento)
+            elif comando == "/compact":
+                self._comando_compactar(argumento)
+            elif comando == "/status":
+                self._mostrar_estado()
+            else:
+                comandos = (
+                    "/help", "/exit", "/new", "/discard", "/retry", "/paste", "/agent", "/skills",
+                    "/workspace", "/compact", "/status",
+                )
+                sugerencias = difflib.get_close_matches(comando, comandos, n=1, cutoff=0.6)
+                mensaje = "Comando desconocido. Usa /help."
+                if sugerencias:
+                    mensaje += f" ¿Quisiste decir {sugerencias[0]}?"
+                console.print(f"[red]{escape(mensaje)}[/red]")
+        except (ErrorCLI, httpx.HTTPError) as error:
+            console.print(f"[bold red]{escape(str(error))}[/bold red]")
+        return True
+
+    def _cambiar_agente(self, solicitado):
+        anterior = self.agente
+        self.agentes = self._cargar_agentes()
+        elegido = self._elegir_agente(solicitado)
+        if elegido is None or elegido == anterior:
+            return
+        if self.mensajes and not self._confirmar("Cambiar de agente y borrar el historial actual?"):
+            return
+        self._cargar_datos_agente(elegido)
+        self.agente = elegido
+        self.mensajes = []
+        self.pendiente = False
+        self.ultimo_uso = None
+        self.ultima_duracion = None
+        self._mostrar_seleccion()
+
+    def _comando_skills(self, argumento):
+        self._actualizar_skills()
+        if not argumento:
+            tabla = Table(title="Skills (máximo dos en una solicitud)")
+            tabla.add_column("#", style="green")
+            tabla.add_column("Estado")
+            tabla.add_column("ID")
+            tabla.add_column("Nombre")
+            tabla.add_column("Habilitada")
+            activas = set(self._skills_activas())
+            skills = list(self.catalogo_skills.values())
+            for indice, skill in enumerate(skills, 1):
+                tabla.add_row(
+                    str(indice),
+                    "activa" if skill["id"] in activas else "",
+                    Text(skill["id"]), Text(skill["nombre"]),
+                    "sí" if skill["habilitada"] else "no",
+                )
+            console.print(tabla)
+            console.print("Usa /skills ID para alternar, /skills off para ninguna o /skills reset para usar el agente.")
+            if not skills:
+                console.print("No hay skills disponibles.")
+                return
+            argumento = self._elegir_id(skills, "Skill para alternar")
+            if argumento is None:
+                return
+        if argumento == "reset":
+            self.skills_override = None
+        elif argumento == "off":
+            self.skills_override = []
+        else:
+            actuales = list(self._skills_activas())
+            if argumento in actuales:
+                actuales.remove(argumento)
+            else:
+                actuales.append(argumento)
+            self.skills_override = self._validar_skills(actuales)
+        self._mostrar_seleccion()
+        if self.pendiente:
+            console.print("El turno sigue pendiente; /retry usará estas skills tras confirmar.")
+
+    def _comando_workspace(self, argumento):
+        datos = self.api.obtener_json("/agent/workspaces")
+        workspaces = datos.get("workspaces")
+        if not isinstance(workspaces, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("id"), str)
+            and isinstance(item.get("nombre"), str) for item in workspaces
+        ):
+            raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
+        if not argumento:
+            tabla = Table(title="Workspaces")
+            tabla.add_column("#", style="green")
+            tabla.add_column("ID")
+            tabla.add_column("Nombre")
+            for indice, item in enumerate(workspaces, 1):
+                tabla.add_row(str(indice), Text(item["id"]), Text(item["nombre"]))
+            console.print(tabla)
+            console.print("Usa /workspace ID para seleccionar uno.")
+            if not workspaces:
+                console.print("No hay workspaces disponibles.")
+                return
+            argumento = self._elegir_id(workspaces, "Workspace")
+            if argumento is None:
+                return
+        seleccionado = next((item for item in workspaces if item["id"] == argumento), None)
+        if seleccionado is None:
+            raise ErrorCLI(f"No existe el workspace '{argumento}'.")
+        self.workspace_id = argumento
+        self._mostrar_seleccion()
+        if self.pendiente:
+            console.print("El turno sigue pendiente; /retry usará este workspace tras confirmar.")
+
+    def _comando_compactar(self, argumento):
+        argumento = {
+            "activar": "on", "desactivar": "off",
+        }.get(argumento.lower(), argumento.lower())
+        if argumento not in ("on", "off"):
+            console.print("Usa /compactar activar o /compactar desactivar.")
+        else:
+            self.compactar = argumento == "on"
+            console.print(f"Compactación explícita: {'activada' if self.compactar else 'desactivada'}.")
+            if self.pendiente:
+                console.print("El turno sigue pendiente; /retry usará este ajuste tras confirmar.")
+
+    def _mostrar_estado(self):
+        tabla = Table(title="Estado de la sesión", show_header=False)
+        tabla.add_column("Campo", style="cyan")
+        tabla.add_column("Valor")
+        tabla.add_row("API", Text(self.api.base_url))
+        tabla.add_row("Agente", Text(self.agente))
+        tabla.add_row("Skills", Text(", ".join(self._skills_activas()) or "ninguna"))
+        tabla.add_row("Workspace", Text(self.workspace_id or "ninguno"))
+        tabla.add_row("Mensajes", str(len(self.mensajes)))
+        tabla.add_row("Turno pendiente", "sí" if self.pendiente else "no")
+        tabla.add_row("Compactación", "activada" if self.compactar else "desactivada")
+        tabla.add_row(
+            "Última duración",
+            f"{self.ultima_duracion:.1f} s" if self.ultima_duracion is not None else "no disponible",
+        )
+        total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
+        tabla.add_row("Tokens última respuesta", str(total) if type(total) is int else "no disponible")
+        console.print(tabla)
+
+    @staticmethod
+    def _confirmar(pregunta):
+        return Prompt.ask(pregunta, choices=["s", "n"], default="n").lower() == "s"
+
+    @staticmethod
+    def _ayuda():
+        console.print(
+            "[bold]Comandos[/bold]\n"
+            "/agente [ID]      Elige agente; cambiarlo borra el historial con confirmación.\n"
+            "/habilidades [ID] Elige o alterna skills; off desactiva y reset usa el agente.\n"
+            "/espacio [ID]     Elige un workspace permitido.\n"
+            "/compactar activar|desactivar  Cambia la compactación explícita.\n"
+            "/estado           Muestra la sesión local.\n"
+            "/pegar            Escribe varias líneas; /fin envía y /cancelar descarta.\n"
+            "/reintentar       Reintenta el turno pendiente tras confirmación.\n"
+            "/descartar        Descarta solo el turno pendiente tras confirmación.\n"
+            "/nuevo            Borra la conversación tras confirmación.\n"
+            "/salir            Cierra el CLI tras confirmar si hay historial.\n\n"
+            "Los comandos en inglés siguen disponibles; en los menús Enter cancela.\n"
+            "Las skills y sus herramientas se ejecutan en el servidor. El CLI no "
+            "ejecuta comandos locales; el primer mensaje puede cargar el motor."
+        )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Chat interactivo para servidor-agente-local.")
+    parser.add_argument(
+        "--server", help="URL base de la API; omite la selección interactiva.",
+    )
+    parser.add_argument("--agent", help="ID de agente; si se omite, se elige al iniciar.")
+    parser.add_argument("--workspace", help="ID de workspace permitido.")
+    parser.add_argument(
+        "--skill", action="append", dest="skills",
+        help="Skill habilitada para esta sesión; puede repetirse hasta dos veces.",
+    )
+    args = parser.parse_args(argv)
+    try:
+        servidor_default = os.environ.get("SERVIDOR_URL") or URL_PREDETERMINADA
+        servidor = args.server
+        while True:
+            if servidor is None:
+                servidor = Prompt.ask("URL del servidor", default=servidor_default).strip()
+            clave = os.environ.get("API_KEY") if (
+                args.server is not None or servidor.rstrip("/") == servidor_default.rstrip("/")
+            ) else None
+            while True:
+                try:
+                    with ClienteAPI(servidor, clave) as api:
+                        ChatCLI(api, args.agent, args.workspace, args.skills).ejecutar()
+                    return 0
+                except ErrorAutenticacion as error:
+                    console.print(f"[bold red]{escape(str(error))}[/bold red]")
+                    console.print("Introduce la API key para este servidor; no se guardará.")
+                    clave = Prompt.ask("API key (Enter cancela)", password=True, default="")
+                    if not clave:
+                        return 1
+                except (ErrorCLI, httpx.HTTPError) as error:
+                    console.print(f"[bold red]{escape(str(error))}[/bold red]")
+                    if args.server is not None:
+                        return 1
+                    console.print("Elige otro servidor o usa Ctrl+C para salir.")
+                    servidor = None
+                    break
+    except (EOFError, KeyboardInterrupt):
+        console.print("\nCLI cancelado.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -21,6 +21,7 @@ from pathlib import Path
 import yaml
 
 from app.nucleo import config
+from app.nucleo.ruta_portable import RutaPortable
 
 
 # Campos que el API controla; un agente no puede fijarlos en `parametros`.
@@ -110,7 +111,7 @@ def _ruta(valor, nombre, base):
     """Convierte a Path; las rutas relativas se resuelven desde `base`."""
     if not isinstance(valor, (str, Path)) or not str(valor).strip():
         raise ValueError(f"{nombre} debe ser una ruta no vacía.")
-    resultado = Path(valor).expanduser()
+    resultado = RutaPortable.convertir(valor).expanduser()
     return resultado if resultado.is_absolute() else base / resultado
 
 

@@ -15,6 +15,7 @@ from app.nucleo import config
 from app.servicios import chat as servicio_chat
 from app.servicios.configuracion_chat import Agente, ConfiguracionChat, MotorConfig, cargar_configuracion
 from app.servicios import memoria
+from app.servicios.compactacion import ResultadoCompactacion
 from app.servicios.metricas_chat import MetricasChat
 from app.servicios.motor_chat import ErrorMotor, MotorChat
 
@@ -107,6 +108,30 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         )
         motor.reservar.assert_not_awaited()
 
+    async def test_skill_archivos_glob_exige_workspace_antes_de_reservar_motor(self):
+        herramienta = {
+            "type": "function",
+            "function": {"name": "archivos_glob", "parameters": {"type": "object"}},
+        }
+        motor = AsyncMock()
+        with patch("app.servicios.chat.motor", motor), patch(
+            "app.servicios.chat.cargar_catalogo", return_value=object(),
+        ), patch(
+            "app.servicios.chat.buscar_agente", return_value=self.agente,
+        ), patch(
+            "app.servicios.chat.servicio_skills.preparar",
+            return_value=("", [herramienta]),
+        ), patch("app.servicios.chat.config_general.API_KEY", "clave"):
+            with self.assertRaises(servicio_chat.ErrorChat) as fallo:
+                await servicio_chat.completar_chat(
+                    "agente", [{"role": "user", "content": "busca"}], False,
+                    skills_solicitadas=["archivos"],
+                )
+
+        self.assertEqual(fallo.exception.estado, 400)
+        self.assertIn("workspace_id", fallo.exception.datos["error"]["message"])
+        motor.reservar.assert_not_awaited()
+
     async def test_limite_del_cliente_no_supera_el_del_agente(self):
         casos = ((128, 30, 30), (128, 300, 128), (None, 300, 300), (128, None, 128))
         for limite_agente, limite_cliente, esperado in casos:
@@ -144,6 +169,10 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["messages"][0]["role"], "system")
         self.assertIn("Eres agente de desarrollo", payload["messages"][0]["content"])
         self.assertIn("Instrucción local.", payload["messages"][0]["content"])
+        self.assertIn("no hay herramientas disponibles", payload["messages"][0]["content"])
+        for herramienta_inexistente in ("buscar_codigo", "buscar_texto", "cmdlets de PowerShell"):
+            self.assertNotIn(herramienta_inexistente, payload["messages"][0]["content"])
+        self.assertNotIn("tools", payload)
         self.assertEqual(mensajes, [{"role": "user", "content": "hola"}])
 
         agente_forzado = Agente(
@@ -157,6 +186,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 httpx.Response(200, json={}),
             )
         self.assertEqual(motor.enviar.await_args.args[1]["temperature"], 0.3)
+
+    async def test_prompt_no_niega_herramientas_del_cliente(self):
+        agente = Agente("agente", Path("modelo.gguf"), {}, perfil_prompt="desarrollo")
+        self.config = ConfiguracionChat(Path("llama-server.exe"), 8080, 5, (agente,))
+        herramienta = {"type": "function", "function": {"name": "buscar", "parameters": {}}}
+        with self.assertLogs("servidor", level="INFO"):
+            _, motor = await self.solicitud(
+                {"model": "agente", "messages": [{"role": "user", "content": "hola"}],
+                 "tools": [herramienta]},
+                httpx.Response(200, json={}),
+            )
+        payload = motor.enviar.await_args.args[1]
+        self.assertEqual(payload["tools"], [herramienta])
+        self.assertNotIn("no hay herramientas disponibles", payload["messages"][0]["content"])
 
     async def test_skill_ejecuta_tool_local_y_reanuda_la_generacion(self):
         primero = httpx.Response(200, json={
@@ -205,7 +248,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         ), patch(
             "app.servicios.chat.servicio_skills.ejecutar",
             new_callable=AsyncMock, return_value={"resultados": []},
-        ) as ejecutar, self.assertLogs("servidor", level="INFO"):
+        ) as ejecutar, self.assertLogs("servidor", level="INFO") as registros:
             await app.manejar_http(
                 {"path": "/v1/chat/completions", "method": "POST"}, entrada.get, send,
             )
@@ -217,6 +260,10 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(segundo_payload["messages"][-1]["content"]), {"resultados": []})
         ejecutar.assert_awaited_once()
         motor.liberar.assert_awaited_once()
+        salida_log = "\n".join(registros.output)
+        self.assertIn("agente=agente skill=memoria herramienta=memoria_buscar", salida_log)
+        self.assertIn("Herramienta de skill ejecutada", salida_log)
+        self.assertNotIn('"consulta":"hola"', salida_log)
 
     async def test_chat_skill_memoria_sqlite_real_reanuda_con_resultado(self):
         primero = httpx.Response(200, json={
@@ -305,6 +352,99 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resultados[0]["contenido"], "Mi lenguaje preferido es Python.")
             motor.liberar.assert_awaited_once()
 
+    async def test_chat_skill_archivos_usa_resultado_real_con_tool_call_simulada(self):
+        primero = httpx.Response(200, json={
+            "id": "chatcmpl-1", "model": "local", "choices": [{
+                "index": 0, "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant", "content": None,
+                    "tool_calls": [{
+                        "id": "call-archivos", "type": "function",
+                        "function": {
+                            "name": "archivos_leer",
+                            "arguments": '{"ruta":"nota.txt"}',
+                        },
+                    }],
+                },
+            }],
+        })
+        segundo = httpx.Response(200, json={
+            "id": "chatcmpl-2", "model": "local",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": "El archivo dice: contenido temporal."},
+            }],
+        })
+        with tempfile.TemporaryDirectory() as directorio:
+            raiz = Path(directorio)
+            agentes_dir = raiz / "agentes"
+            skills_dir = raiz / "skills"
+            workspace = raiz / "workspace"
+            agentes_dir.mkdir()
+            skills_dir.mkdir()
+            workspace.mkdir()
+            workspaces_config = raiz / "workspaces.yaml"
+            workspaces_config.write_text(
+                f"workspaces:\n  - id: repo\n    nombre: Repo temporal\n    ruta: '{workspace}'\n",
+                encoding="utf-8",
+            )
+            (workspace / "nota.txt").write_text("contenido temporal.", encoding="utf-8")
+            (agentes_dir / "agente.yaml").write_text(
+                "id: agente\nmodelo: modelo\n", encoding="utf-8",
+            )
+            (skills_dir / "archivos.yaml").write_text(
+                "id: archivos\nnombre: Archivos\ndescripcion: Archivos temporales.\n"
+                "instrucciones: Lee archivos de texto solicitados.\n"
+                "herramientas: [archivos_leer]\nhabilitada: true\n",
+                encoding="utf-8",
+            )
+
+            entrada = asyncio.Queue()
+            entrada.put_nowait({"type": "http.request", "body": json.dumps({
+                "model": "agente",
+                "messages": [{"role": "user", "content": "Lee nota.txt"}],
+                "skills": ["archivos"],
+                "workspace_id": "repo",
+            }).encode()})
+            enviados = []
+
+            async def send(mensaje):
+                enviados.append(mensaje)
+
+            motor = AsyncMock()
+            motor.enviar.side_effect = [primero, segundo]
+            with patch.object(config, "AGENTES_DIR", agentes_dir), patch.object(
+                config, "SKILLS_DIR", skills_dir,
+            ), patch.object(config, "DATA_DIR", raiz / "data"), patch.object(
+                config, "WORKSPACES_CONFIG_PATH", workspaces_config,
+            ), patch.object(config, "API_KEY", "clave-de-prueba"), patch(
+                "app.servicios.chat.motor", motor,
+            ):
+                await app.manejar_http(
+                    {"path": "/v1/chat/completions", "method": "POST"},
+                    entrada.get, send,
+                )
+
+            self.assertEqual(enviados[0]["status"], 200)
+            respuesta = json.loads(enviados[1]["body"])
+            self.assertEqual(
+                respuesta["choices"][0]["message"]["content"],
+                "El archivo dice: contenido temporal.",
+            )
+            self.assertEqual(motor.enviar.await_count, 2)
+            payload = motor.enviar.await_args_list[1].args[1]
+            self.assertEqual(payload["messages"][-1]["role"], "tool")
+            self.assertEqual(payload["messages"][-1]["tool_call_id"], "call-archivos")
+            self.assertEqual(
+                json.loads(payload["messages"][-1]["content"]),
+                {
+                    "ruta": "nota.txt", "linea_inicio": 1,
+                    "linea_fin": 1, "contenido": "contenido temporal.",
+                },
+            )
+            motor.liberar.assert_awaited_once()
+
     async def test_tools_y_stream_options_se_reenvian_sin_modificar_el_flujo(self):
         herramientas = [{
             "type": "function",
@@ -370,6 +510,94 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             fallo.exception.datos["error"]["message"],
             "No se pudo cargar la configuración de chat.",
         )
+
+    async def test_compactacion_devuelve_historial_sin_instrucciones_internas(self):
+        casos = (
+            ("Instrucción interna.", None),
+            ("Instrucción interna.", {"role": "system", "content": "Regla del cliente."}),
+            (None, None),
+        )
+        for instruccion, sistema in casos:
+            agente = Agente("agente", Path("modelo.gguf"), {}, system_prompt=instruccion)
+            self.config = ConfiguracionChat(Path("llama-server.exe"), 8080, 5, (agente,))
+            for stream in (False, True):
+                with self.subTest(instruccion=instruccion, sistema=sistema, stream=stream):
+                    mensajes = ([sistema] if sistema else []) + [
+                        {"role": "user", "content": "pregunta actual"},
+                    ]
+                    resumen = {"role": "user", "content": "resumen"}
+                    motor = AsyncMock()
+                    motor.enviar.return_value = httpx.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"} if stream else {},
+                        content=b"data: [DONE]\n\n" if stream else b'{"choices":[]}',
+                    )
+
+                    async def compactar_falso(configuracion, agente_actual, payload, umbral):
+                        prefijo = payload["messages"][:1] if (
+                            payload["messages"][0]["role"] == "system"
+                        ) else []
+                        return ResultadoCompactacion(
+                            [*prefijo, resumen, payload["messages"][-1]],
+                            100, 50, 200,
+                        )
+
+                    with patch("app.servicios.chat.motor", motor), patch(
+                        "app.servicios.agentes.cargar_configuracion", return_value=self.config,
+                    ), patch(
+                        "app.servicios.chat.compactacion.compactar", side_effect=compactar_falso,
+                    ):
+                        resultado = await servicio_chat.completar_chat(
+                            "agente", mensajes, stream, compactar_contexto=True,
+                        )
+                        if stream:
+                            eventos = [evento async for evento in resultado.eventos]
+                            await resultado.finalizar()
+                            contexto = json.loads(eventos[0].decode().split("data: ", 1)[1])
+                        else:
+                            contexto = resultado[1]["contexto_compactado"]
+                    esperado = ([sistema] if sistema else []) + [resumen, mensajes[-1]]
+                    self.assertEqual(contexto["messages"], esperado)
+                    if instruccion:
+                        self.assertIn(
+                            instruccion, motor.enviar.await_args.args[1]["messages"][0]["content"],
+                        )
+                    motor.liberar.assert_awaited_once()
+
+    async def test_compactacion_con_skills_no_devuelve_instrucciones_internas(self):
+        herramienta = {
+            "type": "function",
+            "function": {"name": "memoria_buscar", "parameters": {"type": "object"}},
+        }
+        mensajes = [{"role": "user", "content": "pregunta"}]
+        resumen = {"role": "user", "content": "resumen"}
+        motor = AsyncMock()
+        motor.enviar.return_value = httpx.Response(200, json={
+            "choices": [{"message": {"role": "assistant", "content": "respuesta"},
+                         "finish_reason": "stop"}],
+        })
+
+        async def compactar_falso(configuracion, agente, payload, umbral):
+            return ResultadoCompactacion(
+                [payload["messages"][0], resumen, payload["messages"][-1]], 100, 50, 200,
+            )
+
+        with patch("app.servicios.chat.motor", motor), patch(
+            "app.servicios.agentes.cargar_configuracion", return_value=self.config,
+        ), patch(
+            "app.servicios.chat.servicio_skills.preparar",
+            return_value=("Instrucción de skill.", [herramienta]),
+        ), patch("app.servicios.chat.compactacion.compactar", side_effect=compactar_falso):
+            resultado = await servicio_chat.completar_chat(
+                "agente", mensajes, True, skills_solicitadas=["memoria"],
+                compactar_contexto=True,
+            )
+            eventos = [evento async for evento in resultado.eventos]
+            await resultado.finalizar()
+        contexto = json.loads(eventos[0].decode().split("data: ", 1)[1])
+        self.assertEqual(contexto["messages"], [resumen, mensajes[0]])
+        self.assertIn("Instrucción de skill.", motor.enviar.await_args.args[1]["messages"][0]["content"])
+        motor.liberar.assert_awaited_once()
 
     async def test_error_del_motor_se_reenvia_y_libera_reserva(self):
         respuesta = httpx.Response(400, json={"error": {"message": "error del modelo"}})
@@ -648,11 +876,17 @@ class ConfiguracionTests(unittest.TestCase):
             (archivos / "dos.yaml").write_text(
                 f"id: dos\nmodelo: '{absoluto}'\n", encoding="utf-8",
             )
+            (archivos / "tres.yaml").write_text(
+                "id: tres\nmodelo: 'Qwen\\subcarpeta\\tres'\n", encoding="utf-8",
+            )
             with patch.object(config, "MODELOS_DIR", carpeta), patch.object(config, "AGENTES_DIR", archivos):
                 cargada = cargar_configuracion()
             agentes = {agente.id: agente for agente in cargada.agentes}
             self.assertEqual(agentes["uno"].modelo, carpeta / "uno.gguf")
             self.assertEqual(agentes["dos"].modelo, absoluto)
+            self.assertEqual(
+                agentes["tres"].modelo, carpeta / "Qwen" / "subcarpeta" / "tres.gguf",
+            )
             self.assertEqual(agentes["uno"].parametros, {"temperature": 0.6})
             self.assertEqual(agentes["uno"].motor.argumentos, (
                 "--ctx-size", "4096", "--n-gpu-layers", "99", "--jinja",

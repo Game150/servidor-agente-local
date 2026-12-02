@@ -1,0 +1,25 @@
+id: deepseek-v4-pro-qwen35-9b
+nombre: DeepSeek V4 Pro Qwen 3.5 9B
+descripcion: DeepSeek V4 Pro Qwen 3.5 9B uncensored heretic, cuantización Q4_K_S.
+modelo: DeepSeek/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q4_K_S.gguf
+perfil_prompt: desarrollo
+system_prompt: |
+  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
+  aproxima al límite.
+forzar_parametros: false
+parametros:
+  max_tokens: 4096
+motor:
+  ctx_size: 32768
+  batch_size: 512
+  ubatch_size: 128
+  parallel: 1
+  gpu_layers: 99
+  cache_type_k: q4_0
+  cache_type_v: q4_0
+  flash_attn: auto
+  threads: 4
+  threads_batch: 6
+  extra_args:
+    - "--jinja"
+    - "--no-webui"

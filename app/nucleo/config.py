@@ -8,6 +8,7 @@ combina con los agentes definidos en YAML dentro de `AGENTES_DIR`.
 Las rutas relativas se resuelven desde la raíz del proyecto (`RAIZ`).
 """
 import os
+import platform
 from pathlib import Path
 
 
@@ -15,12 +16,16 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 
 # --- llama.cpp ----------------------------------------------------------------
-# Cambiá estas rutas por la ubicación de llama-server y de tus modelos GGUF.
-LLAMA_SERVER_PATH = RAIZ / "llama-b12648-bin-win-rocm-10.0-x64" / "llama-server.exe"
+if platform.system() == "Windows":
+    LLAMA_SERVER_PATH = RAIZ / "llama-b12648-bin-win-rocm-10.0-x64" / "llama-server.exe"
+    MODELOS_DIR = Path("M:/LLMs")
+else:
+    LLAMA_SERVER_PATH = RAIZ / "llama-b12911-bin-ubuntu-vulkan-x64" / "llama-server"
+    MODELOS_DIR = Path("/home/game150/LLMs")
 # Se agrega al PATH solo del proceso llama-server; usar None si no se necesita ROCm.
-LLAMA_ROCM_RUNTIME_DIR: Path | None = Path(r"C:\AI\therock-dist-windows-gfx103X-all-10.1.0a20260822\bin")
+#LLAMA_ROCM_RUNTIME_DIR: Path | None = Path(r"C:\AI\therock-dist-windows-gfx103X-all-10.1.0a20260822\bin")
+LLAMA_ROCM_RUNTIME_DIR: Path | None = None
 # Carpeta con los modelos GGUF (se buscan también en sus subcarpetas).
-MODELOS_DIR = Path("M:/LLMs")
 # Tamaño máximo para una descarga iniciada por la API.
 MODELOS_MAX_DESCARGA_BYTES = 100 * 1024**3
 # Un archivo .yaml por agente: id, modelo, parámetros de generación y opciones del motor.
@@ -52,6 +57,9 @@ MCP_CONFIG_PATH = RAIZ / "config" / "mcp.yaml"
 
 # Skills declarativas del agente; no se ejecuta código arbitrario desde sus archivos.
 SKILLS_DIR = RAIZ / "config" / "skills"
+
+# Raíces de trabajo permitidas para las herramientas de archivos de skills.
+WORKSPACES_CONFIG_PATH = RAIZ / "config" / "workspaces.yaml"
 
 # Si se define, todas las rutas salvo "/" y "/health" exigen `Authorization: Bearer <clave>`.
 # Se lee del entorno para no guardar la clave en el repositorio.

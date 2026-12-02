@@ -7,6 +7,14 @@ from app.servicios import skills as servicio
 router = Enrutador()
 
 
+@router.get("/agent/workspaces")
+async def listar_workspaces(solicitud):
+    try:
+        return 200, {"workspaces": servicio.listar_workspaces()}
+    except servicio.ErrorSkill as fallo:
+        return _fallo(fallo)
+
+
 def _fallo(fallo):
     return respuesta_error(fallo.estado, str(fallo))
 
@@ -47,10 +55,14 @@ async def configurar_skill(solicitud):
 async def ejecutar_skill(solicitud):
     cuerpo = await solicitud.json()
     if (
-        not isinstance(cuerpo, dict) or set(cuerpo) - {"skill", "herramienta", "argumentos", "agente"}
+        not isinstance(cuerpo, dict)
+        or set(cuerpo) - {"skill", "herramienta", "argumentos", "agente", "workspace_id"}
         or not isinstance(cuerpo.get("skill"), str)
         or not isinstance(cuerpo.get("herramienta"), str)
         or not isinstance(cuerpo.get("argumentos", {}), dict)
+        or "workspace_id" in cuerpo and (
+            not isinstance(cuerpo["workspace_id"], str) or not cuerpo["workspace_id"].strip()
+        )
     ):
         return respuesta_error(400, "Se requiere skill, herramienta y argumentos como objeto.")
     agente = cuerpo.get("agente", "default")
@@ -59,6 +71,7 @@ async def ejecutar_skill(solicitud):
     try:
         resultado = await servicio.ejecutar(
             cuerpo["skill"], cuerpo["herramienta"], cuerpo.get("argumentos", {}), agente,
+            workspace_id=cuerpo.get("workspace_id"),
         )
     except servicio.ErrorSkill as fallo:
         return _fallo(fallo)

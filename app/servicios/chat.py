@@ -47,6 +47,7 @@ async def completar_chat(
     parametros_cliente: dict | None = None,
     skills_solicitadas: list[str] | None = None,
     compactar_contexto: bool = False,
+    workspace_id: str | None = None,
 ):
     """Genera una conversación y ejecuta solo las herramientas de skills habilitadas.
 
@@ -69,6 +70,20 @@ async def completar_chat(
         instrucciones_skill, herramientas_skill = servicio_skills.preparar(skills_activas)
     except servicio_skills.ErrorSkill as fallo:
         raise _error(fallo.estado, str(fallo)) from fallo
+    nombres_skill = {item["function"]["name"] for item in herramientas_skill}
+    if any(nombre.startswith("archivos_") for nombre in nombres_skill):
+        if not config_general.API_KEY:
+            raise _error(403, "Configure API_KEY para usar las herramientas de archivos.")
+        if workspace_id is None:
+            raise _error(400, "workspace_id es obligatorio para las herramientas de archivos.")
+        try:
+            workspace = servicio_skills.resolver_workspace(workspace_id)
+        except servicio_skills.ErrorSkill as fallo:
+            raise _error(fallo.estado, str(fallo)) from fallo
+        instrucciones_skill += (
+            f"\n\nWorkspace activo: {workspace.nombre} (id: {workspace.id}). "
+            "Usa rutas relativas al workspace; no intentes usar rutas absolutas."
+        )
 
     historial = aplicar_prompt_sistema(mensajes, {
         "perfil_prompt": agente.perfil_prompt,
@@ -94,6 +109,12 @@ async def completar_chat(
         raise _error(400, "tools contiene nombres reservados por las skills activas.")
     if herramientas_skill and (parametros_cliente or {}).get("n", 1) != 1:
         raise _error(400, "Las skills requieren n=1.")
+
+    if agente.perfil_prompt == "desarrollo" and not herramientas_cliente and not herramientas_skill:
+        historial[0]["content"] += (
+            "\n\nEn esta solicitud no hay herramientas disponibles. No tienes acceso a archivos, "
+            "directorios, comandos ni búsqueda web; no afirmes haberlos consultado o ejecutado."
+        )
 
     payload = {
         **agente.parametros, "model": "local", "messages": historial, "stream": stream,
@@ -129,20 +150,30 @@ async def completar_chat(
                 raise _error(fallo.estado, str(fallo)) from fallo
             if compactado is not None:
                 payload["messages"] = compactado.mensajes
+                mensajes_cliente = compactado.mensajes
+                if historial and historial[0].get("role") == "system":
+                    if len(historial) > len(mensajes):
+                        mensajes_cliente = mensajes_cliente[1:]
+                    else:
+                        mensajes_cliente = [dict(mensajes[0]), *mensajes_cliente[1:]]
+                compactado_cliente = ResultadoCompactacion(
+                    mensajes_cliente, compactado.tokens_antes,
+                    compactado.tokens_despues, compactado.contexto,
+                )
         if herramientas_skill:
             incluir_uso = payload.get("stream_options", {}).get("include_usage", True)
             payload["stream"] = False
             payload.pop("stream_options", None)
             estado, datos = await _completar_con_herramientas(
                 catalogo, payload, nombres_skill, skills_activas,
-                agente.id, metricas,
+                agente.id, metricas, workspace_id,
             )
             if compactado is not None:
-                datos["contexto_compactado"] = _datos_compactacion(compactado)
+                datos["contexto_compactado"] = _datos_compactacion(compactado_cliente)
             if stream:
                 async def eventos_skill():
                     if compactado is not None:
-                        yield _evento_compactacion(compactado)
+                        yield _evento_compactacion(compactado_cliente)
                     async for evento in _eventos_sinteticos(datos, incluir_uso):
                         yield evento
 
@@ -181,7 +212,7 @@ async def completar_chat(
                 """Reenvía los bytes SSE sin alterar su formato."""
                 try:
                     if compactado is not None:
-                        yield _evento_compactacion(compactado)
+                        yield _evento_compactacion(compactado_cliente)
                     async for fragmento in respuesta.aiter_bytes():
                         metricas.observar(fragmento)
                         yield fragmento
@@ -216,7 +247,7 @@ async def completar_chat(
             raise _error(502, "llama-server devolvió una respuesta JSON inválida.")
         metricas.actualizar(datos)
         if compactado is not None:
-            datos["contexto_compactado"] = _datos_compactacion(compactado)
+            datos["contexto_compactado"] = _datos_compactacion(compactado_cliente)
         metricas.registrar(agente.id)
         return respuesta.status_code, datos
     except ErrorMotor as fallo:
@@ -238,7 +269,7 @@ async def completar_chat(
 
 
 async def _completar_con_herramientas(
-    configuracion, payload, permitidas, skills, agente_id, metricas,
+    configuracion, payload, permitidas, skills, agente_id, metricas, workspace_id,
 ):
     """Ejecuta rondas acotadas de herramientas locales antes de devolver el chat."""
     for ronda in range(6):
@@ -299,9 +330,19 @@ async def _completar_con_herramientas(
             try:
                 resultado = await servicio_skills.ejecutar(
                     skill, funcion["name"], argumentos, agente_id,
+                    workspace_id=workspace_id,
                 )
             except servicio_skills.ErrorSkill as fallo:
+                logger.warning(
+                    "Falló herramienta de skill: agente=%s skill=%s herramienta=%s.",
+                    agente_id, skill, funcion["name"],
+                )
                 resultado = {"error": str(fallo)}
+            else:
+                logger.info(
+                    "Herramienta de skill ejecutada: agente=%s skill=%s herramienta=%s.",
+                    agente_id, skill, funcion["name"],
+                )
             payload["messages"].append({
                 "role": "tool", "tool_call_id": llamada["id"],
                 "content": json.dumps(resultado, ensure_ascii=False),

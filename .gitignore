@@ -10,3 +10,5 @@ data/
 logs/
 
 llama-b12648-bin-win-rocm-10.0-x64
+llama-b12911-bin-ubuntu-vulkan-x64
+/.env

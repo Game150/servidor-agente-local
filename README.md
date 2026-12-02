@@ -45,10 +45,12 @@ estar disponible localmente o en una unidad accesible.
    python -m pip install -r requirements.txt
    ```
 
-2. Edita [`app/nucleo/config.py`](app/nucleo/config.py):
+2. Revisa [`app/nucleo/config.py`](app/nucleo/config.py). Selecciona
+   automáticamente el ejecutable incluido y la carpeta de modelos según el
+   sistema operativo: `M:\LLMs` en Windows y `/home/game150/LLMs` en Linux.
+   Si tus modelos están en otra ubicación, cambia `MODELOS_DIR`. También puedes
+   ajustar:
 
-   - `LLAMA_SERVER_PATH`: ruta al ejecutable `llama-server`.
-   - `MODELOS_DIR`: carpeta raíz de los GGUF.
    - `AGENTES_DIR`: carpeta de configuraciones YAML de agentes.
    - `LLAMA_PUERTO`: puerto local de `llama-server` (por defecto, `8080`).
    - `ESPERA_INICIO`: tiempo máximo para esperar a que el motor esté listo.
@@ -83,11 +85,24 @@ estar disponible localmente o en una unidad accesible.
 
    `modelo` admite el nombre de archivo con o sin `.gguf`, una ruta relativa a
    `MODELOS_DIR` o una ruta absoluta. Si se usa solo el nombre, se busca en
-   subcarpetas; las coincidencias múltiples requieren una ruta explícita.
+   subcarpetas; las coincidencias múltiples requieren una ruta explícita. Las
+   rutas configuradas aceptan `/` y `\` como separadores; las rutas absolutas
+   deben corresponder al sistema operativo del servidor.
    Los YAML se leen en cada solicitud. Cambiar el modelo o las opciones del
    motor provoca su reinicio ordenado en la siguiente solicitud.
 
-4. Inicia el API con un worker:
+4. En Windows, inicia el API desde la raíz con el entorno virtual `.venv`
+   ya instalado:
+
+   ```powershell
+   .\iniciar-servidor.cmd
+   ```
+
+   El lanzador escucha en `127.0.0.1:8000`, permanece en primer plano y se
+   detiene con `Ctrl+C`. Hereda `API_KEY` del entorno si está definida. No
+   instala dependencias ni carga un modelo al arrancar.
+
+   También puedes iniciar el API manualmente con un worker:
 
    ```powershell
    granian --interface asgi --workers 1 app.main:app
@@ -112,12 +127,66 @@ $env:API_KEY = "configura-una-clave-local"
 granian --interface asgi --workers 1 app.main:app
 ```
 
+En Linux, `iniciar-servidor.sh` carga `API_KEY` desde `.env` en la raíz del
+proyecto si no está definida en el entorno y no inicia el servidor si la clave
+está ausente o vacía. El archivo está excluido de Git.
+
 Cuando está configurada, las rutas requieren
 `Authorization: Bearer <clave>`, excepto `GET /` y `GET /health`. No guardes la
-clave en el repositorio. Incluso sin API key, mantén el API enlazado a una
-interfaz local y no lo expongas directamente a redes no confiables.
+clave en el repositorio. El lanzador Linux escucha en la interfaz de red
+configurada y por eso exige una clave antes de arrancar. En otros modos de
+ejecución, no expongas el API a redes no confiables sin autenticación.
 Además, las operaciones de administración MCP y descarga de modelos requieren
 que `API_KEY` esté configurada.
+
+### CLI interactivo
+
+Con el API en ejecución, inicia el cliente desde la raíz del proyecto:
+
+```powershell
+.\chat-cli.cmd
+```
+
+En Linux puedes ejecutar:
+
+```sh
+bash ./chat-cli.sh
+```
+
+Dentro del CLI, escribe la URL del servidor o acepta la dirección local
+propuesta; después elige un agente de la lista. Si el servidor pide autenticación,
+el CLI solicita la API key sin mostrarla ni guardarla. El primer mensaje puede
+cargar el motor y usar GPU; elegir el agente no lo precarga.
+
+En Linux, el lanzador propone por defecto la misma dirección de red que usa
+`iniciar-servidor.sh`. Opcionalmente, `SERVIDOR_URL` cambia la dirección propuesta; `--server URL`
+omite la pregunta. El lanzador Linux carga `API_KEY` desde `.env` si no está
+definida en el entorno. Una clave del entorno solo se envía al servidor
+predeterminado o al indicado explícitamente con `--server`; si eliges otra URL,
+se solicita una clave cuando sea necesaria. Una conexión HTTP sin TLS no cifra
+la clave ni los mensajes; usa solo redes confiables o HTTPS. `/agent` permite
+cambiar de agente después; `--agent ID` es opcional y omite el selector. El cliente muestra
+y alterna skills habilitadas con `/skills`, y selecciona un workspace mediante
+`/workspace`. Sin ID, los menús de agente, skills y workspace permiten elegir
+por número o ID, o cancelar con Enter, `/cancelar` o `/cancel`. También se pueden usar los
+alias en español `/agente`, `/habilidades` y `/espacio`.
+`/compact on` o `/compactar activar` solicita compactación; está desactivada por defecto.
+`/retry` requiere confirmación porque una repetición puede ejecutar de nuevo
+skills. Mientras haya un turno pendiente se pueden ajustar skills, workspace y
+compactación; el reintento usa los ajustes actuales tras confirmar y podría
+repetir efectos de la solicitud anterior. Para enviar varias líneas, usa `/paste`
+o `/pegar` y termina con `/fin` o `/end` en una línea aparte; `/cancelar` o
+`/cancel` descarta lo escrito. Tras un fallo, `/discard` descarta
+solo el mensaje pendiente y conserva la conversación anterior; no deshace las
+skills que ya se hayan ejecutado. `/new` y `/exit` piden confirmación antes de
+perder el historial. `/ayuda` muestra todos los alias en español; los comandos
+originales en inglés siguen disponibles.
+
+El historial vive solo en memoria y se pierde al salir. El CLI no ejecuta
+herramientas locales, comandos ni acciones MCP: envía el chat a la API, donde
+las skills conservan sus validaciones y límites. No inicia ni detiene el motor
+de forma explícita, pero el primer mensaje puede hacer que la API lo inicie bajo
+demanda. No se incluyen todavía guardado de sesiones ni adjuntos de imágenes.
 
 ## Configuración de agentes
 
@@ -210,7 +279,10 @@ texto, conservando el prefijo de instrucciones y los dos turnos de usuario más
 recientes. No compacta historiales con herramientas o contenido multimodal que
 no pueda preservar de forma segura. La respuesta JSON incluye
 `contexto_compactado`; en streaming se emite además el evento SSE nombrado
-`contexto_compactado`. Si no puede producir un resumen seguro que deje margen,
+`contexto_compactado`. Los mensajes devueltos conservan las instrucciones del
+cliente, sin incluir las instrucciones internas agregadas por el servidor, por
+lo que pueden reutilizarse en el siguiente turno sin duplicarlas. Si no puede
+producir un resumen seguro que deje margen,
 la solicitud falla sin alterar el historial recibido.
 
 ### Completions
@@ -252,12 +324,66 @@ búsqueda semántica.
 ### Skills
 
 Las skills se describen con YAML en `SKILLS_DIR`; el servidor valida el catálogo
-y solo ejecuta las herramientas implementadas y permitidas. La skill inicial
-`memoria` ofrece `memoria_buscar` y `memoria_guardar`; no ejecuta shell ni código
-arbitrario. Las preferencias de habilitación se guardan en SQLite.
+y solo ejecuta las herramientas implementadas y permitidas. `memoria` ofrece
+`memoria_buscar` y `memoria_guardar`. `archivos` ofrece `archivos_listar`,
+`archivos_leer`, `archivos_glob`, `archivos_buscar` y `archivos_grep`, limitadas
+a los directorios registrados en
+[`config/workspaces.yaml`](config/workspaces.yaml). Cada entrada tiene un `id`,
+un nombre y una ruta (relativa a ese YAML o absoluta); el cliente selecciona el
+`workspace_id` en cada petición de chat. El modelo solo recibe el nombre/id y
+opera con rutas relativas; nunca elige una raíz arbitraria. `GET /agent/workspaces`
+lista ids y nombres sin exponer las rutas físicas. El listado se limita a 200
+entradas y la lectura a texto UTF-8 de 128 KiB y 500 líneas. Las rutas absolutas
+y los enlaces que salen del workspace seleccionado se rechazan. Las herramientas
+de `archivos` requieren `API_KEY`. Activa `archivos` en `skills` dentro del YAML
+de un agente, o solicítala con `"skills": ["archivos"]` en una petición de chat
+que incluya un `workspace_id` registrado. En el CLI, seleccionar un workspace no
+activa la skill: usa `/habilidades` para activar `archivos` si aún no está activa.
+El modelo puede equivocarse o inventar resultados; no consideres una acción
+realizada si no se ejecutó la herramienta correspondiente. Ninguna
+skill ejecuta shell ni código arbitrario. Las preferencias de habilitación se
+guardan en SQLite. Protege el API con `API_KEY` antes de habilitarlo en una red
+compartida. El log de consola registra las herramientas ejecutadas correctamente
+y los fallos esperados con el agente, la skill y el nombre de la herramienta, sin
+incluir argumentos ni resultados. `archivos_glob` explora hasta 5.000 entradas y
+devuelve hasta 200 rutas por patrón. `archivos_buscar` busca texto literal
+(insensible a mayúsculas por defecto), hasta 500 archivos, 256 KiB por archivo,
+16 MiB por búsqueda y 100 coincidencias, con fragmentos de hasta 240 caracteres.
+Las tres evitan enlaces simbólicos y excluyen `.git`, entornos virtuales,
+`node_modules` y `__pycache__`; las búsquedas informan cuántos archivos omitieron.
+`archivos_grep` busca líneas con expresiones regulares (sensible a mayúsculas por
+defecto), con patrón máximo de 256 caracteres, un presupuesto de 2 segundos,
+los mismos límites de exploración y hasta 100 coincidencias. Usa el motor
+`regex`, que aplica timeout a cada búsqueda; los resultados indican si el límite
+de tiempo se agotó.
+
+La skill `web` ofrece `web_search` y `web_fetch`. Para buscar, configura
+`searxng_url` en [`config/skills/web.yaml`](config/skills/web.yaml) con la URL
+base de tu instancia SearXNG confiable, por ejemplo `http://servidor:8080`.
+La instancia debe habilitar el formato JSON en su propia configuración. Las
+consultas se envían a SearXNG y pueden llegar a sus motores de búsqueda:
+no incluyas información privada o credenciales.
+Si SearXNG está detrás de Nginx Proxy Manager y no conoces la URL, consulta el
+dominio configurado para su proxy host en la administración de Nginx Proxy
+Manager. La URL debe ser accesible desde el servidor que ejecuta esta API.
+
+Activa `web` con `/habilidades web` en el CLI. Puedes pedir una investigación
+con fuentes: el agente puede buscar y luego leer las páginas encontradas.
+`web_search` devuelve hasta 10 títulos, URLs y extractos; si la instancia no
+está configurada o rechaza JSON, informa el error.
+
+`web_fetch` admite hosts públicos sin configurar una lista cuando
+`dominios_permitidos` está vacío. Para restringirlo, agrega hosts exactos a esa
+lista; no admite comodines. Esta política también se aplica a redirecciones.
+La herramienta solo acepta HTTP/HTTPS en puertos estándar, rechaza direcciones
+no públicas y conecta a una IP validada conservando el nombre para TLS; sigue
+como máximo 5 redirecciones. Admite HTML, texto y JSON, con límites de 512 KiB
+y 16.000 caracteres extraídos. No envía cookies ni credenciales y no usa
+proxies del entorno. Las páginas y resultados son datos no confiables.
 
 | Método y ruta | Descripción |
 | --- | --- |
+| `GET /agent/workspaces` | Lista los workspaces configurados sin revelar sus rutas. |
 | `GET /agent/skills` | Lista skills y estado de habilitación. |
 | `GET /agent/skills/{id}` | Consulta una skill. |
 | `PATCH /agent/skills/{id}` | Habilita o deshabilita con `{ "habilitada": true }`. |

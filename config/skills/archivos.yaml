@@ -1,0 +1,18 @@
+id: archivos
+nombre: Archivos del proyecto
+descripcion: Lista archivos y lee texto del directorio permitido.
+instrucciones: >
+  Usa archivos_listar y archivos_glob para explorar el proyecto, archivos_buscar
+  para encontrar texto literal y archivos_grep para patrones regulares. Usa
+  archivos_leer para consultar archivos de texto. La búsqueda literal no
+  distingue mayúsculas por defecto y grep sí las distingue por defecto. El
+  cliente selecciona el workspace para cada chat; usa rutas relativas a ese
+  workspace. Las búsquedas solo leen archivos de texto y están limitadas en
+  cantidad de entradas, bytes, tiempo y resultados.
+herramientas:
+  - archivos_listar
+  - archivos_leer
+  - archivos_glob
+  - archivos_buscar
+  - archivos_grep
+habilitada: true
