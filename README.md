@@ -134,6 +134,28 @@ mismo agente pueden concurrir; un cambio de modelo u opciones espera a que
 finalicen las solicitudes activas antes de reiniciarlo. No inicies varias
 réplicas ASGI para compartir el mismo puerto y motor.
 
+### Servidor Linux en segundo plano
+
+Instala `screen` si aún no está disponible (en Debian o Ubuntu,
+`sudo apt install screen`). Con el entorno Linux y `API_KEY` configurados,
+inicia el servidor desde la raíz del proyecto:
+
+```sh
+sh ./iniciar-servidor-screen.sh
+```
+
+El script ejecuta `iniciar-servidor.sh` en una sesión llamada
+`servidor-agente-local` y no crea otra si ya existe una sesión coincidente del
+mismo usuario. No inicia ni detiene servidores ejecutados fuera de esa sesión;
+comprueba que el puerto no esté ocupado antes de iniciarlo. La creación de la
+sesión no garantiza que la API esté lista: consulta su salida con
+`screen -r servidor-agente-local` y verifica `curl http://192.168.10.254:8000/health`.
+Si el lanzador falla, el mensaje queda en la sesión hasta pulsar Enter.
+
+Dentro de `screen`, pulsa `Ctrl+A` y después `D` para separarte sin detener el
+servidor. Para detenerlo, vuelve a la sesión y pulsa `Ctrl+C`. Cerrar SSH no lo
+detiene, pero `screen` no reinicia el servidor tras reiniciar la máquina.
+
 ### Autenticación
 
 La autenticación es opcional. Para exigir una API key, define `API_KEY` en el

@@ -49,7 +49,7 @@ class PrepararEntornoTests(unittest.TestCase):
         )
 
     def test_scripts_linux_usan_finales_de_linea_lf(self):
-        for nombre in ("preparar-entorno.sh", "chat-cli.sh", "iniciar-servidor.sh"):
+        for nombre in ("preparar-entorno.sh", "chat-cli.sh", "iniciar-servidor.sh", "iniciar-servidor-screen.sh"):
             with self.subTest(script=nombre):
                 self.assertNotIn(b"\r\n", (RAIZ / nombre).read_bytes())
 
