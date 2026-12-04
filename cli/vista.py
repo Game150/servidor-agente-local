@@ -1,11 +1,54 @@
 """Renderizado de respuestas Markdown."""
 
 from rich.live import Live
-from rich.markdown import Markdown
+from rich.markdown import Markdown, CodeBlock, TableElement, BlockQuote
 from rich.panel import Panel
 from rich.rule import Rule
+from rich.segment import Segment
+from rich.syntax import Syntax
+from rich.table import Table
 from rich.text import Text
 from cli import tema
+
+
+class CodigoChat(CodeBlock):
+    def __rich_console__(self, console, options):
+        code = str(self.text).rstrip()
+        syntax = Syntax(code, self.lexer_name, theme=self.theme, word_wrap=True)
+        ancho = min(options.max_width, max(12, max(map(len, code.splitlines()), default=0) + 4))
+        yield Panel(
+            syntax, title=self.lexer_name, title_align="left", width=ancho,
+            box=tema.borde(options.ascii_only), border_style=tema.BORDE_CODIGO,
+        )
+
+
+class TablaChat(TableElement):
+    def __rich_console__(self, console, options):
+        tabla = Table(box=tema.borde(options.ascii_only), header_style=tema.ENCABEZADO_TABLA)
+        if self.header is not None and self.header.row is not None:
+            for columna in self.header.row.cells:
+                tabla.add_column(columna.content.copy())
+        if self.body is not None:
+            for fila in self.body.rows:
+                tabla.add_row(*(celda.content for celda in fila.cells))
+        yield tabla
+
+
+class CitaChat(BlockQuote):
+    def __rich_console__(self, console, options):
+        linea = tema.MARCO_SIMPLE[5] if options.ascii_only else tema.MARCO[5]
+        opciones = options.update(width=max(1, options.max_width - 2))
+        for segmentos in console.render_lines(self.elements, opciones, style=self.style):
+            yield Segment(linea + " ", self.style)
+            yield from segmentos
+            yield Segment.line()
+
+
+class MarkdownChat(Markdown):
+    elements = {
+        **Markdown.elements, "fence": CodigoChat, "code_block": CodigoChat,
+        "table_open": TablaChat, "blockquote_open": CitaChat,
+    }
 
 
 def mostrar_usuario(consola, texto):
@@ -46,7 +89,7 @@ class SalidaMarkdown:
         self.texto += fragmento
         if not self._consola.is_terminal:
             return
-        renderizado = Markdown(self.texto, code_theme=tema.CODIGO)
+        renderizado = MarkdownChat(self.texto, code_theme=tema.CODIGO)
         if self.vivo is None:
             self.vivo = Live(
                 renderizado, console=self._consola, refresh_per_second=8,
@@ -61,4 +104,4 @@ class SalidaMarkdown:
             self.vivo.stop()
             self.vivo = None
         elif self.texto:
-            self._consola.print(Markdown(self.texto, code_theme=tema.CODIGO))
+            self._consola.print(MarkdownChat(self.texto, code_theme=tema.CODIGO))

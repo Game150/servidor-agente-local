@@ -57,6 +57,7 @@ class ConsolaCLI(Console):
 
 
 console = ConsolaCLI(
+    theme=tema.TEMA_RICH,
     no_color="NO_COLOR" in os.environ,
     force_interactive=False if "NO_COLOR" in os.environ else None,
 )

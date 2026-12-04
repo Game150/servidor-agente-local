@@ -11,6 +11,7 @@ from rich.text import Text
 
 from cli.cliente_api import ErrorCLI
 from cli import tema
+from cli.vista import MarkdownChat
 
 
 class SesionesCLI:
@@ -70,7 +71,8 @@ class SesionesCLI:
             self._consola.print(Panel(Text(pregunta["texto"]), title="Pregunta pendiente"))
         elif estado == "aprobacion":
             self._consola.print(Panel(
-                Syntax(aprobacion["diff"] or "(archivo vacío)", "diff", word_wrap=True),
+                Syntax(aprobacion["diff"] or "(archivo vacío)", "diff", theme=tema.CODIGO,
+                       word_wrap=True, line_numbers=True),
                 title=f"Propuesta: {escape(aprobacion['operacion'])} {escape(aprobacion['ruta'])}",
             ))
             self._consola.print("Revisa el cambio completo y usa /aprobar o /rechazar.")
@@ -78,7 +80,7 @@ class SesionesCLI:
             ultimo = mensajes[-1]
             if isinstance(ultimo, dict) and ultimo.get("role") == "assistant" and isinstance(ultimo.get("content"), str):
                 self._encabezado(self.agente or "Asistente", tema.ASISTENTE)
-                self._consola.print(Markdown(ultimo["content"]))
+                self._consola.print(MarkdownChat(ultimo["content"], code_theme=tema.CODIGO))
         elif estado in ("ejecutando", "interrumpida"):
             self._aviso(f"Sesión {estado}; no se reintentará automáticamente.")
 

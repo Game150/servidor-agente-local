@@ -34,6 +34,7 @@ def mostrar_demo(simple=False):
         "1. **Preparar** el entorno.\n2. Implementar el cambio.\n3. Verificar el resultado.\n\n"
         "```python\nprint('Hola, mundo')\n```\n\n"
         "| Etapa | Estado |\n| --- | --- |\n| Preparación | Lista |\n"
+        "\n> Comprueba el resultado antes de continuar.\n"
     )
     salida.cerrar()
     aplicacion.mostrar_pie(aplicacion.console, 1.2, 128)

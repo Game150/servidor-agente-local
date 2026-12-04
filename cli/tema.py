@@ -1,6 +1,7 @@
 """Paleta y símbolos compartidos por las vistas del CLI."""
 
 from rich import box
+from rich.theme import Theme
 
 ACENTO = "bold blue"
 USUARIO = "green"
@@ -14,6 +15,8 @@ INFORMACION = "blue"
 EXITO = "green"
 ATENUADO = "dim"
 CODIGO = "monokai"
+BORDE_CODIGO = "dim"
+ENCABEZADO_TABLA = "bold"
 BORDE = box.ROUNDED
 BORDE_SIMPLE = box.ASCII
 SIMBOLOS = {
@@ -23,6 +26,16 @@ SIMBOLOS = {
 }
 MARCO = ("╭", "╮", "╰", "╯", "─", "│")
 MARCO_SIMPLE = ("+", "+", "+", "+", "-", "|")
+TEMA_RICH = Theme({
+    "markdown.code": "reverse",
+    "markdown.block_quote": ATENUADO,
+    "markdown.list": ACENTO,
+    "markdown.item.number": ACENTO,
+    "markdown.h1": TITULO,
+    "markdown.h2": ACENTO,
+    "markdown.h3": ASISTENTE,
+    "markdown.table.header": ENCABEZADO_TABLA,
+})
 
 
 def simbolo(nombre, simple=False):
