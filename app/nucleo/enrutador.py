@@ -16,6 +16,16 @@ JSON, o una `RespuestaStreaming` para responder un flujo SSE.
 import json
 import re
 
+from app.nucleo import config
+
+
+class ErrorJSONSolicitud(Exception):
+    """El cuerpo de la solicitud no es JSON válido."""
+
+
+class CuerpoDemasiadoGrande(Exception):
+    """El cuerpo de la solicitud supera el límite configurado."""
+
 
 class Solicitud:
     """Datos de la solicitud HTTP que reciben los manejadores."""
@@ -29,16 +39,24 @@ class Solicitud:
     async def json(self):
         """Lee el cuerpo completo y lo decodifica; un cuerpo vacío equivale a `{}`.
 
-        Lanza `json.JSONDecodeError` o `UnicodeDecodeError` si el cuerpo es inválido;
-        `Aplicacion` los convierte en un error 400.
+        Los errores de decodificación y tamaño se distinguen de los del manejador.
         """
-        cuerpo = b""
+        fragmentos = []
+        tamano = 0
         while True:
             mensaje = await self._receive()
-            cuerpo += mensaje.get("body", b"")
+            fragmento = mensaje.get("body", b"")
+            tamano += len(fragmento)
+            if tamano > config.MAX_CUERPO_BYTES:
+                raise CuerpoDemasiadoGrande()
+            fragmentos.append(fragmento)
             if not mensaje.get("more_body"):
                 break
-        return json.loads(cuerpo) if cuerpo else {}
+        cuerpo = b"".join(fragmentos)
+        try:
+            return json.loads(cuerpo) if cuerpo else {}
+        except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
+            raise ErrorJSONSolicitud() from fallo
 
 
 class Enrutador:

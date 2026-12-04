@@ -214,3 +214,65 @@ class TimeoutConfiguracionTests(unittest.TestCase):
                 config, "LLAMA_ROCM_RUNTIME_DIR", None,
             ), patch.object(config, "INFERENCIA_TIMEOUT_MINUTOS", 3):
                 self.assertEqual(cargar_configuracion().timeout_inactividad, 180)
+
+
+class LimiteCuerpoTests(unittest.IsolatedAsyncioTestCase):
+    async def solicitud(self, fragmentos, manejador):
+        router = Enrutador()
+        router.post("/prueba")(manejador)
+        receive = AsyncMock(side_effect=fragmentos)
+        enviados = []
+        aplicacion = Aplicacion(router, AsyncMock())
+        await aplicacion.manejar_http(
+            {"path": "/prueba", "method": "POST"}, receive, AsyncMock(side_effect=enviados.append),
+        )
+        return enviados, receive
+
+    async def test_limite_corta_lectura_y_devuelve_error_openai(self):
+        async def manejador(solicitud_http):
+            return 200, await solicitud_http.json()
+
+        mensajes = [
+            {"type": "http.request", "body": b'{"a":', "more_body": True},
+            {"type": "http.request", "body": b"12345", "more_body": True},
+            {"type": "http.request", "body": b"}"},
+        ]
+        with patch.object(config, "MAX_CUERPO_BYTES", 9):
+            enviados, receive = await self.solicitud(mensajes, manejador)
+        self.assertEqual(enviados[0]["status"], 413)
+        self.assertEqual(json.loads(enviados[1]["body"])["error"]["code"], 413)
+        self.assertEqual(receive.await_count, 2)
+
+    async def test_json_fragmentado_hasta_limite(self):
+        async def manejador(solicitud_http):
+            return 200, await solicitud_http.json()
+
+        mensajes = [
+            {"type": "http.request", "body": b'{"a":', "more_body": True},
+            {"type": "http.request", "body": b"1}"},
+        ]
+        with patch.object(config, "MAX_CUERPO_BYTES", 7):
+            enviados, _ = await self.solicitud(mensajes, manejador)
+        self.assertEqual(enviados[0]["status"], 200)
+        self.assertEqual(json.loads(enviados[1]["body"]), {"a": 1})
+
+    async def test_json_invalido_de_solicitud_es_400(self):
+        async def manejador(solicitud_http):
+            return 200, await solicitud_http.json()
+
+        enviados, _ = await self.solicitud(
+            [{"type": "http.request", "body": b"{"}], manejador,
+        )
+        self.assertEqual(enviados[0]["status"], 400)
+        self.assertEqual(json.loads(enviados[1]["body"])["error"]["code"], 400)
+
+    async def test_json_invalido_interno_es_500(self):
+        async def manejador(solicitud_http):
+            await solicitud_http.json()
+            json.loads("{")
+
+        enviados, _ = await self.solicitud(
+            [{"type": "http.request", "body": b"{}"}], manejador,
+        )
+        self.assertEqual(enviados[0]["status"], 500)
+        self.assertEqual(json.loads(enviados[1]["body"])["error"]["code"], 500)

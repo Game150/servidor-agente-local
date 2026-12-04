@@ -13,11 +13,10 @@ Flujo de una solicitud HTTP (`manejar_http`):
 Además atiende el ciclo de vida (`lifespan`): llama a `al_iniciar` al arrancar y
 a `cerrar` al apagar, que detiene el proceso de llama-server.
 """
-import json
 import secrets
 from typing import Awaitable, Callable
 
-from app.nucleo.enrutador import Enrutador, Solicitud
+from app.nucleo.enrutador import CuerpoDemasiadoGrande, Enrutador, ErrorJSONSolicitud, Solicitud
 from app.nucleo.errores import cuerpo_error, respuesta_error
 from app.nucleo.registro import iniciar_solicitud, logger, segundos_transcurridos
 from app.nucleo.respuestas import RespuestaStreaming, enviar_json, enviar_streaming
@@ -101,8 +100,10 @@ class Aplicacion:
             return await enviar_json(send, 404, cuerpo_error(404, "Ruta no encontrada"))
         try:
             respuesta = await manejador(Solicitud(scope, receive, parametros))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except ErrorJSONSolicitud:
             respuesta = respuesta_error(400, "JSON inválido")
+        except CuerpoDemasiadoGrande:
+            respuesta = respuesta_error(413, "El cuerpo de la solicitud es demasiado grande.")
         except Exception:
             logger.exception("Error no controlado en %s %s", scope["method"], scope["path"])
             respuesta = respuesta_error(500, "Error interno del servidor.")

@@ -64,3 +64,8 @@ WORKSPACES_CONFIG_PATH = RAIZ / "config" / "workspaces.yaml"
 # Si se define, todas las rutas salvo "/" y "/health" exigen `Authorization: Bearer <clave>`.
 # Se lee del entorno para no guardar la clave en el repositorio.
 API_KEY: str | None = os.environ.get("API_KEY", "").strip() or None
+
+# Límite del cuerpo HTTP en bytes; debe ser un entero positivo.
+MAX_CUERPO_BYTES = int(os.environ.get("MAX_CUERPO_BYTES", "10485760"))
+if MAX_CUERPO_BYTES < 1:
+    raise ValueError("MAX_CUERPO_BYTES debe ser un entero positivo.")
