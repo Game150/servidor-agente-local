@@ -124,3 +124,31 @@ class SkillsChatTests(unittest.IsolatedAsyncioTestCase):
                 if incluir:
                     self.assertEqual(chunks[2]["choices"], [])
                     self.assertEqual(chunks[2]["usage"], datos["usage"])
+
+    async def test_llamadas_internas_no_se_filtran_en_respuestas_inconsistentes(self):
+        interna = llamada("interna", "i")
+        externa = llamada("externa", "e")
+        eleccion = {
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "tool_calls": [interna, externa]},
+        }
+        casos = (
+            [eleccion],
+            [{"finish_reason": "stop", "message": {"content": "listo"}}, eleccion],
+        )
+        for choices in casos:
+            with self.subTest(choices=choices):
+                motor = AsyncMock()
+                respuesta = httpx.Response(200, json={"choices": choices})
+                motor.enviar.return_value = respuesta
+                ejecutar = AsyncMock()
+                with patch("app.servicios.chat.motor", motor), patch(
+                    "app.servicios.chat.servicio_skills.ejecutar", ejecutar,
+                ):
+                    with self.assertRaises(chat.ErrorChat) as fallo:
+                        await chat._completar_con_herramientas(
+                            None, {"messages": []}, {"interna"}, ["skill"], "agente", MetricasChat(), None,
+                        )
+                self.assertEqual(fallo.exception.estado, 502)
+                ejecutar.assert_not_awaited()
+                self.assertTrue(respuesta.is_closed)

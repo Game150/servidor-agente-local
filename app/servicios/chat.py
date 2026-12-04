@@ -336,6 +336,10 @@ async def _completar_con_herramientas(
         eleccion = datos["choices"][0]
         mensaje = eleccion.get("message", {})
         llamadas = mensaje.get("tool_calls", []) if isinstance(mensaje, dict) else []
+        if llamadas and (
+            not isinstance(llamadas, list) or eleccion.get("finish_reason") != "tool_calls"
+        ):
+            raise _error(502, "El agente generó llamadas de herramientas inconsistentes.")
         if eleccion.get("finish_reason") != "tool_calls" or not llamadas:
             metricas.actualizar(datos)
             return estado, datos
@@ -367,7 +371,10 @@ async def _leer_ronda(configuracion, payload):
         raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
     finally:
         await respuesta.aclose()
-    if not isinstance(datos, dict) or not isinstance(datos.get("choices"), list) or not datos["choices"]:
+    if (
+        not isinstance(datos, dict) or not isinstance(datos.get("choices"), list)
+        or len(datos["choices"]) != 1 or not isinstance(datos["choices"][0], dict)
+    ):
         raise _error(502, "llama-server devolvió una respuesta de chat inválida.")
     return respuesta.status_code, datos
 
