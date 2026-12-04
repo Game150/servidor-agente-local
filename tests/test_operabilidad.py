@@ -50,6 +50,39 @@ async def solicitud(aplicacion, metodo, ruta, cuerpo=None, headers=(), query=b""
 
 
 class OperabilidadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_arranque_registra_agente_modelo_y_ejecutable(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            raiz = Path(directorio)
+            ejecutable = raiz / "llama-server"
+            modelo = raiz / "modelo.gguf"
+            ejecutable.touch()
+            modelo.touch()
+            agente = Agente("uno", modelo, {})
+            configuracion = ConfiguracionChat(
+                ejecutable, 8080, 5, (agente,), directorio_logs=raiz / "logs",
+            )
+            proceso = ProcesoFalso()
+            proceso.stdout = asyncio.StreamReader()
+            proceso.stdout.feed_data(b"linea del motor\n")
+            proceso.stdout.feed_eof()
+            motor = MotorChat()
+            with patch.object(motor, "_puerto_ocupado", return_value=False), patch.object(
+                motor, "_esperar_listo", new_callable=AsyncMock,
+            ), patch(
+                "app.servicios.motor_chat.asyncio.create_subprocess_exec",
+                new_callable=AsyncMock, return_value=proceso,
+            ), self.assertLogs("servidor", level="INFO") as logs:
+                try:
+                    await motor.preparar(configuracion, agente)
+                finally:
+                    await motor.cerrar()
+            registro = (raiz / "logs" / "llama-server.log").read_text(encoding="utf-8")
+            self.assertIn("agente=uno", registro)
+            self.assertIn(str(modelo), registro)
+            self.assertIn(str(ejecutable), registro)
+            self.assertIn("linea del motor", registro)
+            self.assertTrue(any("Iniciando llama-server para agente=uno" in linea for linea in logs.output))
+
     async def test_listado_mcp_requiere_api_key_configurada(self):
         with patch("app.rutas.mcp.config.API_KEY", None), patch(
             "app.rutas.mcp.servicio.gestor.listar", new_callable=AsyncMock,
