@@ -178,6 +178,15 @@ ejecución, no expongas el API a redes no confiables sin autenticación.
 Además, las operaciones de administración MCP y descarga de modelos requieren
 que `API_KEY` esté configurada.
 
+### Límite del cuerpo HTTP
+
+Las rutas que leen JSON limitan el cuerpo recibido a 10 MiB (10 485 760 bytes)
+por defecto; si se supera, responden `413` en formato de error OpenAI. Para
+cambiarlo, define `MAX_CUERPO_BYTES` como un entero positivo en el entorno
+antes de iniciar el servidor. Un valor inválido impide el arranque.
+`app/nucleo/config.py` lee las variables del entorno, no carga `.env` por sí
+mismo; el lanzador Linux carga `.env` solo cuando `API_KEY` no está definida.
+
 ### CLI interactivo
 
 Con el API en ejecución, inicia el cliente desde la raíz del proyecto:
@@ -364,7 +373,9 @@ Se puede enviar `skills` para activar skills habilitadas en una solicitud. Si
 no se envía, se usan las configuradas en el agente. Las herramientas internas
 de skills se ejecutan en el servidor con un límite de seis rondas. Si se combina
 con streaming, esas rondas se resuelven primero y luego se emite un flujo SSE
-sintético.
+sintético al finalizar la generación: no hay streaming real de tokens. Si una
+respuesta del modelo mezcla llamadas internas y del cliente en un mismo lote,
+se rechaza con `502` sin ejecutar ninguna de ellas.
 
 La compactación es opt-in mediante `compactar_contexto: true`. Requiere
 `motor.ctx_size` en el YAML; el contexto por ranura se calcula como
@@ -521,10 +532,12 @@ Configura `API_KEY` para administrar o invocar servidores MCP.
 | `GET /agent/mcp/{id}/prompts` | Consulta prompts. |
 | `POST /agent/mcp/{id}/prompts/get` | Obtiene un prompt. |
 
-### Embeddings pendientes
+### Funcionalidades retiradas
 
-`POST /v1/embeddings` está reservado y responde `501`. Los embeddings y la
-búsqueda semántica quedan diferidos para una tarea futura.
+Los embeddings se retiraron en esta rama: `POST /v1/embeddings` está reservado
+y responde `501`. También se retiraron `buscar_codigo` y la búsqueda semántica
+de código con caché NumPy. Su recuperación queda pendiente como tarea de baja
+prioridad; la búsqueda textual de archivos no sustituye la búsqueda semántica.
 
 ## Logs y almacenamiento
 
