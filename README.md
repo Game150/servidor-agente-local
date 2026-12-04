@@ -230,6 +230,11 @@ skills que ya se hayan ejecutado. `/new` y `/exit` piden confirmación antes de
 perder el historial. `/ayuda` muestra todos los alias en español; los comandos
 originales en inglés siguen disponibles.
 
+Si interrumpes el streaming con Ctrl+C y llegó texto parcial, puedes mantenerlo
+en el historial con `m` o descartarlo con `d`. Si lo descartas, el mensaje del
+usuario queda pendiente para `/retry` o `/discard`; las skills ya ejecutadas
+no se deshacen. Sin texto parcial el turno también queda pendiente.
+
 En una terminal interactiva, Tab completa comandos y opciones ya cargadas;
 Enter envía y Alt+Enter (o Esc y Enter) inserta una línea. Ctrl+C limpia la
 entrada y Ctrl+D solicita salir. La barra inferior muestra la selección actual

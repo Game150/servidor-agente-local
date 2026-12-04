@@ -153,6 +153,29 @@ def _teclas_entrada():
     return teclas
 
 
+def _teclas_decision():
+    teclas = KeyBindings()
+    for tecla in ("m", "M"):
+        teclas.add(tecla, eager=True)(lambda evento: evento.app.exit(result=True))
+    for tecla in ("d", "D"):
+        teclas.add(tecla, eager=True)(lambda evento: evento.app.exit(result=False))
+    return teclas
+
+
+def _preguntar_conservar():
+    pregunta = "¿Mantener la respuesta parcial o descartarla? [m/d] "
+    try:
+        if not _es_terminal():
+            return Prompt.ask(pregunta, choices=["m", "d"], default="d").lower() == "m"
+        sesion = PromptSession(
+            key_bindings=_teclas_decision(),
+            color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+        )
+        return sesion.prompt(pregunta)
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 class ErrorCLI(Exception):
     """Error legible del cliente CLI o de su contrato con la API."""
 
@@ -672,11 +695,11 @@ class ChatCLI:
         self.ultimo_uso = None
         espera = console.status("Esperando respuesta de la API...", spinner="dots")
         espera.start()
+        interrumpido = False
         try:
             resultado = self.api.completar_stream(cuerpo, salida.agregar)
         except KeyboardInterrupt:
-            _aviso("Turno interrumpido; comprueba posibles efectos de skills antes de /retry.")
-            return
+            interrumpido = True
         except ErrorCLI as error:
             _error_ui(str(error))
             _aviso("El mensaje sigue pendiente; revisa el estado antes de usar /retry.")
@@ -686,6 +709,9 @@ class ChatCLI:
             salida.cerrar()
             self.ultima_duracion = time.monotonic() - inicio
 
+        if interrumpido:
+            self._resolver_interrupcion(salida.texto)
+            return
         self.ultimo_uso = resultado.uso
         if resultado.motivo_fin == "length":
             _aviso("Respuesta incompleta: se alcanzó el límite de tokens.")
@@ -705,6 +731,17 @@ class ChatCLI:
         else:
             resumen += "  ·  tokens no disponibles"
         console.print(f"[dim]{resumen}[/dim]")
+
+    def _resolver_interrupcion(self, texto):
+        _aviso("Respuesta interrumpida; comprueba los posibles efectos de skills.")
+        if not texto.strip():
+            _aviso("No se recibió texto; el turno sigue pendiente para /retry o /discard.")
+        elif _preguntar_conservar():
+            self.mensajes.append({"role": "assistant", "content": texto})
+            self.pendiente = False
+            _aviso("Respuesta parcial conservada en el historial.")
+        else:
+            _aviso("Respuesta parcial descartada; el turno sigue pendiente para /retry o /discard.")
 
     def _enviar_turno_sesion(self, texto):
         espera = console.status("Procesando sesión...", spinner="dots")
