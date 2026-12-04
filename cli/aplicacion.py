@@ -37,6 +37,7 @@ from cli.entrada import (
     _recuadro_simulado, _ruta_historial, _teclas_decision, _teclas_entrada,
 )
 from cli.vista import SalidaMarkdown as _SalidaMarkdown
+from cli.vista import mostrar_usuario, mostrar_encabezado, mostrar_pie
 from cli.manejadores import ManejadoresCLI
 from cli.seleccion import SeleccionCLI
 from cli.sesiones import SesionesCLI
@@ -74,7 +75,7 @@ def _error_ui(mensaje):
 
 
 def _encabezado(nombre, estilo):
-    console.print(Text(f"\n{nombre}", style=estilo))
+    mostrar_encabezado(console, nombre)
 
 
 def _preguntar_conservar():
@@ -219,8 +220,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             if self.estado_sesion == "aprobacion":
                 _aviso("Hay un cambio pendiente. Usa /aprobar o /rechazar.")
                 return
-            _encabezado("Tú", tema.USUARIO)
-            console.print(Text(texto))
+            mostrar_usuario(console, texto)
             self._enviar_turno_sesion(texto)
             return
         if self.pendiente:
@@ -229,8 +229,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         if self._requiere_workspace() and not self.workspace_id:
             _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
             return
-        _encabezado("Tú", tema.USUARIO)
-        console.print(Text(texto))
+        mostrar_usuario(console, texto)
         self.mensajes.append({"role": "user", "content": texto})
         self.pendiente = True
         self._enviar_turno()
@@ -323,12 +322,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         self.mensajes.append({"role": "assistant", "content": resultado.texto})
         self.pendiente = False
         tokens = resultado.uso.get("total_tokens") if resultado.uso else None
-        resumen = f"{self.ultima_duracion:.1f} s"
-        if type(tokens) is int:
-            resumen += f"  ·  {tokens} tokens"
-        else:
-            resumen += "  ·  tokens no disponibles"
-        console.print(Text(resumen, style=tema.ATENUADO))
+        mostrar_pie(console, self.ultima_duracion, tokens)
 
     def _resolver_interrupcion(self, texto):
         _aviso("Respuesta interrumpida; comprueba los posibles efectos de skills.")

@@ -26,8 +26,7 @@ def mostrar_demo(simple=False):
     cli.sesion_id = "ejemplo"
     cli.ultimo_uso = {"total_tokens": 128}
 
-    aplicacion._encabezado("Tú", tema.USUARIO)
-    aplicacion.console.print(Text("¿Cómo organizo una tarea pequeña?"))
+    aplicacion.mostrar_usuario(aplicacion.console, "¿Cómo organizo una tarea pequeña?")
     aplicacion._encabezado(cli.agente, tema.ASISTENTE)
     salida = aplicacion.SalidaMarkdown()
     salida.agregar(
@@ -37,7 +36,7 @@ def mostrar_demo(simple=False):
         "| Etapa | Estado |\n| --- | --- |\n| Preparación | Lista |\n"
     )
     salida.cerrar()
-    aplicacion.console.print(Text("1.2 s  ·  128 tokens", style=tema.ATENUADO))
+    aplicacion.mostrar_pie(aplicacion.console, 1.2, 128)
     aplicacion._encabezado("Respuesta larga", tema.ASISTENTE)
     larga = aplicacion.SalidaMarkdown()
     larga.agregar("\n\n".join(f"Párrafo {n}: una explicación de ejemplo." for n in range(1, 21)))
