@@ -21,7 +21,7 @@ from app.nucleo.errores import respuesta_error as error
 from app.nucleo.respuestas import RespuestaStreaming
 from app.servicios import chat
 from app.servicios.validacion_openai import (
-    PARAMETROS_CLIENTE, validar_herramientas, validar_parametros,
+    PARAMETROS_CLIENTE, validar_parametros,
 )
 
 router = Enrutador()
@@ -61,10 +61,6 @@ async def completar_chat(solicitud):
     if problema_parametros:
         return error(400, problema_parametros)
     herramientas = cuerpo.get("tools")
-    if herramientas is not None:
-        problema_herramientas = validar_herramientas(herramientas)
-        if problema_herramientas:
-            return error(400, problema_herramientas)
     skills = cuerpo.get("skills")
     if skills is not None and (
         not isinstance(skills, list) or len(skills) > 2

@@ -17,6 +17,8 @@ from app.servicios.compactacion import ErrorCompactacion, ResultadoCompactacion
 from app.servicios import compactacion
 from app.servicios.validacion_openai import validar_herramientas
 
+MAX_RONDAS = 6
+
 
 class ErrorChat(Exception):
     """Error con el estado HTTP y el cuerpo exactos que debe recibir el cliente."""
@@ -29,6 +31,18 @@ class ErrorChat(Exception):
 
 def _error(estado: int, mensaje: str) -> ErrorChat:
     return ErrorChat(estado, cuerpo_error(estado, mensaje))
+
+
+def _error_de_llama(estado: int, contenido: bytes) -> ErrorChat:
+    try:
+        datos = json.loads(contenido)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        logger.warning("llama-server devolvió un error no JSON: HTTP %s", estado)
+    else:
+        if isinstance(datos, dict) and isinstance(datos.get("error"), dict):
+            return ErrorChat(estado, datos)
+        logger.warning("llama-server devolvió un error con formato desconocido.")
+    return _error(estado, "llama-server devolvió un error.")
 
 
 @dataclass
@@ -98,18 +112,15 @@ async def completar_chat(
         else:
             historial.insert(0, {"role": "system", "content": instrucciones_skill})
 
-    herramientas_cliente = herramientas or []
+    herramientas_cliente = herramientas if herramientas is not None else []
     problema_herramientas = validar_herramientas(herramientas_cliente)
     if problema_herramientas:
         raise _error(400, problema_herramientas)
     nombres_cliente = {
         herramienta["function"]["name"] for herramienta in herramientas_cliente
     }
-    nombres_skill = {item["function"]["name"] for item in herramientas_skill}
     if nombres_cliente.intersection(nombres_skill):
         raise _error(400, "tools contiene nombres reservados por las skills activas.")
-    if herramientas_skill and (parametros_cliente or {}).get("n", 1) != 1:
-        raise _error(400, "Las skills requieren n=1.")
 
     if agente.perfil_prompt == "desarrollo" and not herramientas_cliente and not herramientas_skill:
         historial[0]["content"] += (
@@ -131,6 +142,8 @@ async def completar_chat(
         payload["stream_options"] = (
             opciones_stream if opciones_stream is not None else {"include_usage": True}
         )
+    if herramientas_skill and payload.get("n", 1) != 1:
+        raise _error(400, "Las skills requieren n=1.")
     if compactar_contexto and payload.get("n", 1) != 1:
         raise _error(400, "La compactación requiere n=1.")
 
@@ -194,15 +207,7 @@ async def completar_chat(
         respuesta = await motor.enviar(catalogo, payload)
         if respuesta.status_code >= 400:
             contenido = await respuesta.aread()
-            try:
-                datos = json.loads(contenido)
-            except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
-                logger.warning("llama-server devolvió un error no JSON: HTTP %s", respuesta.status_code)
-                raise _error(respuesta.status_code, "llama-server devolvió un error.") from fallo
-            if isinstance(datos, dict) and isinstance(datos.get("error"), dict):
-                raise ErrorChat(respuesta.status_code, datos)
-            logger.warning("llama-server devolvió un error con formato desconocido.")
-            raise _error(respuesta.status_code, "llama-server devolvió un error.")
+            raise _error_de_llama(respuesta.status_code, contenido)
 
         if stream:
             if "text/event-stream" not in respuesta.headers.get("content-type", "").lower():
@@ -274,19 +279,13 @@ async def _completar_con_herramientas(
     registrar_herramienta=None,
 ):
     """Ejecuta rondas acotadas de herramientas locales antes de devolver el chat."""
-    for ronda in range(6):
+    for ronda in range(MAX_RONDAS):
         respuesta = await motor.enviar(configuracion, payload)
         estado = respuesta.status_code
         try:
             contenido = await respuesta.aread()
             if estado >= 400:
-                try:
-                    datos_error = json.loads(contenido)
-                except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
-                    raise _error(estado, "llama-server devolvió un error.") from fallo
-                if isinstance(datos_error, dict) and isinstance(datos_error.get("error"), dict):
-                    raise ErrorChat(estado, datos_error)
-                raise _error(estado, "llama-server devolvió un error.")
+                raise _error_de_llama(estado, contenido)
             datos = json.loads(contenido)
         except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
             raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
@@ -304,12 +303,17 @@ async def _completar_con_herramientas(
             isinstance(llamada, dict)
             and isinstance(llamada.get("id"), str) and llamada["id"]
             and isinstance(llamada.get("function"), dict)
-            and llamada["function"].get("name") in permitidas
+            and isinstance(llamada["function"].get("name"), str)
             for llamada in llamadas
         ):
+            raise _error(502, "El agente generó llamadas de herramientas inválidas.")
+        internas = [llamada["function"]["name"] in permitidas for llamada in llamadas]
+        if any(internas) and not all(internas):
+            raise _error(502, "El agente mezcló herramientas internas y del cliente.")
+        if not any(internas):
             metricas.actualizar(datos)
             return estado, datos
-        if ronda == 5:
+        if ronda == MAX_RONDAS - 1:
             raise _error(502, "El agente superó el límite de rondas de herramientas.")
 
         payload["messages"].append(mensaje)
@@ -359,19 +363,22 @@ async def _completar_con_herramientas(
 
 async def _eventos_sinteticos(datos, incluir_uso):
     """Representa una respuesta con tools como flujo SSE compatible con OpenAI."""
+    base = {
+        "id": datos.get("id", "chatcmpl-local"),
+        "object": "chat.completion.chunk",
+        "created": datos.get("created", 0),
+        "model": datos.get("model", "local"),
+    }
     for eleccion in datos.get("choices", []):
         mensaje = eleccion.get("message", {})
         delta = {"role": "assistant"}
         if mensaje.get("content") is not None:
             delta["content"] = mensaje["content"]
         if mensaje.get("tool_calls"):
-            delta["tool_calls"] = mensaje["tool_calls"]
-        base = {
-            "id": datos.get("id", "chatcmpl-local"),
-            "object": "chat.completion.chunk",
-            "created": datos.get("created", 0),
-            "model": datos.get("model", "local"),
-        }
+            delta["tool_calls"] = [
+                {**llamada, "index": indice}
+                for indice, llamada in enumerate(mensaje["tool_calls"])
+            ]
         inicio = {
             **base, "choices": [{
                 "index": eleccion.get("index", 0), "delta": delta, "finish_reason": None,
@@ -384,9 +391,10 @@ async def _eventos_sinteticos(datos, incluir_uso):
                 "finish_reason": eleccion.get("finish_reason", "stop"),
             }],
         }
-        if incluir_uso and isinstance(datos.get("usage"), dict):
-            final["usage"] = datos["usage"]
         yield f"data: {json.dumps(final, ensure_ascii=False)}\n\n".encode("utf-8")
+    if incluir_uso and isinstance(datos.get("usage"), dict):
+        uso = {**base, "choices": [], "usage": datos["usage"]}
+        yield f"data: {json.dumps(uso, ensure_ascii=False)}\n\n".encode("utf-8")
     yield b"data: [DONE]\n\n"
 
 
