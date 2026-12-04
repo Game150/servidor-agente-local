@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -191,6 +192,19 @@ class OperabilidadTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TimeoutConfiguracionTests(unittest.TestCase):
+    def test_plantilla_entorno_refleja_configuracion(self):
+        raiz = Path(__file__).resolve().parents[1]
+        plantilla = (raiz / ".env.example").read_text(encoding="utf-8")
+        variables = {
+            linea.partition("=")[0]
+            for linea in plantilla.splitlines()
+            if linea and not linea.startswith("#")
+        }
+        codigo = (raiz / "app/nucleo/config.py").read_text(encoding="utf-8")
+        leidas = set(re.findall(r'os\.environ\.get\("([^"]+)"', codigo))
+        self.assertEqual(variables, leidas)
+        self.assertIn("API_KEY=\n", plantilla)
+
     def test_timeout_de_minutos_se_convierte_a_segundos(self):
         with tempfile.TemporaryDirectory() as directorio:
             agentes = Path(directorio) / "agentes"
