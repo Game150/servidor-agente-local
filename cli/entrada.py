@@ -9,6 +9,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Dimension, HSplit, VSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.panel import Panel
 from rich.text import Text
 
@@ -41,22 +42,30 @@ def _recuadro_simulado(simple=False, ancho=100, demo=False):
     )
 
 
-def _enmarcar_sesion(sesion):
+def _enmarcar_sesion(sesion, nombre=None):
     """Conserva el control y los menús de PromptSession dentro del marco."""
     layout = sesion.app.layout.container
     entrada = layout.children[0].alternative_content
 
-    def borde(izquierda, derecha):
+    def borde(izquierda, derecha, texto=None):
+        etiqueta = [] if texto is None else [
+            Window(
+                FormattedTextControl(lambda: [(tema.PT_AYUDA, texto())]),
+                width=lambda: Dimension(preferred=len(texto()), max=len(texto())),
+            ),
+        ]
         return VSplit([
-            Window(char=izquierda, width=1), Window(char=tema.MARCO[4]),
+            Window(char=izquierda, width=1), *etiqueta, Window(char=tema.MARCO[4]),
             Window(char=derecha, width=1),
         ], height=1)
 
     superior_i, superior_d, inferior_i, inferior_d, _, vertical = tema.MARCO
+    titulo = (lambda: f" {str(nombre() or 'Asistente')[:30]} ") if nombre else None
+    ayuda = (lambda: " Enter enviar · Alt+Enter nueva línea · Tab completar ") if nombre else None
     marco = HSplit([
-        borde(superior_i, superior_d),
+        borde(superior_i, superior_d, titulo),
         VSplit([Window(char=vertical, width=1), entrada, Window(char=vertical, width=1)]),
-        borde(inferior_i, inferior_d),
+        borde(inferior_i, inferior_d, ayuda),
     ], width=Dimension(preferred=100, max=100))
     layout.children[0] = VSplit([marco, Window(width=Dimension(preferred=0))])
 

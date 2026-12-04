@@ -9,10 +9,30 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rich.text import Text
+from prompt_toolkit import PromptSession
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.styles import Style
 
 from cli import aplicacion
 from cli import tema
-from cli.entrada import _modo_simple, _preparar_salida, _recuadro_simulado
+from cli.entrada import _enmarcar_sesion, _modo_simple, _preparar_salida, _recuadro_simulado, _teclas_entrada
+
+
+def mostrar_entrada(cli, simple):
+    if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
+        aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
+    elif simple:
+        aplicacion.console.print(_recuadro_simulado(True, aplicacion.console.width, demo=True))
+    else:
+        with create_pipe_input() as entrada:
+            sesion = PromptSession(
+                input=entrada, multiline=True, placeholder="Escribe un mensaje o / para comandos",
+                style=Style.from_dict(tema.PT_ESTILOS), key_bindings=_teclas_entrada(),
+            )
+            _enmarcar_sesion(sesion, lambda: cli.agente)
+            entrada.send_text("\r")
+            sesion.prompt("> ", bottom_toolbar=cli._barra_estado)
+    aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
 
 
 def mostrar_demo(simple=False):
@@ -55,11 +75,7 @@ def mostrar_demo(simple=False):
             "diff": "--- anterior\n+++ nuevo\n@@ -1 +1 @@\n-hola\n+hola, mundo\n",
         },
     })
-    if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
-        aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
-    else:
-        aplicacion.console.print(_recuadro_simulado(simple, aplicacion.console.width, demo=True))
-    aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
+    mostrar_entrada(cli, simple)
 
 
 if __name__ == "__main__":

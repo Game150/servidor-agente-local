@@ -204,10 +204,11 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
                 key_bindings=_teclas_entrada(),
                 multiline=True,
                 style=EstiloPrompt.from_dict(tema.PT_ESTILOS),
+                placeholder="Escribe un mensaje o / para comandos",
                 color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
             )
             if not self.simple and "NO_COLOR" not in os.environ:
-                _enmarcar_sesion(self._sesion_entrada)
+                _enmarcar_sesion(self._sesion_entrada, lambda: self.agente)
         if self.simple and "NO_COLOR" not in os.environ:
             console.print(_recuadro_simulado(simple=True, ancho=console.width))
         return self._sesion_entrada.prompt("> ", bottom_toolbar=self._barra_estado)

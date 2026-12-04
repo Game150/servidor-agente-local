@@ -27,6 +27,7 @@ SIMBOLOS = {
 MARCO = ("╭", "╮", "╰", "╯", "─", "│")
 MARCO_SIMPLE = ("+", "+", "+", "+", "-", "|")
 PT_ESTILOS = {"bottom-toolbar": "noreverse", "bottom-toolbar.text": "noreverse fg:ansibrightblack"}
+PT_AYUDA = "fg:ansibrightblack"
 SEPARACION = " · "
 SEPARACION_SIMPLE = " - "
 TEMA_RICH = Theme({
