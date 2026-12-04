@@ -230,6 +230,15 @@ skills que ya se hayan ejecutado. `/new` y `/exit` piden confirmación antes de
 perder el historial. `/ayuda` muestra todos los alias en español; los comandos
 originales en inglés siguen disponibles.
 
+En una terminal interactiva, Tab completa comandos y opciones ya cargadas;
+Enter envía y Alt+Enter (o Esc y Enter) inserta una línea. Ctrl+C limpia la
+entrada y Ctrl+D solicita salir. La barra inferior muestra la selección actual
+y los tokens de la última respuesta. El historial de entradas se guarda en
+`%LOCALAPPDATA%\servidor-agente-local` en Windows y en
+`~/.local/share/servidor-agente-local` en Linux; puede contener información
+sensible. Si no puede guardarse, el CLI continúa sin persistirlo. Sin TTY se
+mantiene la entrada habitual.
+
 Por defecto, el historial vive solo en memoria y se pierde al salir. El CLI no ejecuta
 herramientas locales, comandos ni acciones MCP: envía el chat a la API, donde
 las skills conservan sus validaciones y límites. No inicia ni detiene el motor

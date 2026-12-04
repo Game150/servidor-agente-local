@@ -7,9 +7,15 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.output import ColorDepth
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
@@ -21,7 +27,7 @@ from rich.text import Text
 
 
 URL_PREDETERMINADA = "http://127.0.0.1:8000"
-console = Console(no_color=bool(os.environ.get("NO_COLOR")))
+console = Console(no_color="NO_COLOR" in os.environ)
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,85 @@ COMANDOS = (
 COMANDOS_POR_ALIAS = {
     nombre: comando for comando in COMANDOS for nombre in (comando.nombre, *comando.alias)
 }
+
+
+def _es_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _ruta_historial():
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    else:
+        base = Path.home() / ".local" / "share"
+    return base / "servidor-agente-local" / "historial"
+
+
+class HistorialSeguro(FileHistory):
+    """Conserva el historial cuando el directorio del usuario está disponible."""
+
+    def load_history_strings(self):
+        try:
+            yield from super().load_history_strings()
+        except (OSError, UnicodeError):
+            return
+
+    def store_string(self, string):
+        try:
+            Path(self.filename).parent.mkdir(parents=True, exist_ok=True)
+            super().store_string(string)
+        except (OSError, UnicodeError):
+            return
+
+
+class CompletadorCLI(Completer):
+    def __init__(self, cli):
+        self.cli = cli
+
+    def get_completions(self, document, complete_event):
+        texto = document.text_before_cursor
+        if not texto.startswith("/") or "\n" in texto:
+            return
+        nombre, separador, argumento = texto.partition(" ")
+        if not separador:
+            candidatos = COMANDOS_POR_ALIAS
+            prefijo = nombre
+        else:
+            comando = COMANDOS_POR_ALIAS.get(nombre)
+            if comando is None:
+                return
+            candidatos = self._argumentos(comando.nombre)
+            prefijo = argumento.lstrip()
+        for candidato in candidatos:
+            if candidato.lower().startswith(prefijo.lower()):
+                yield Completion(candidato, start_position=-len(prefijo))
+
+    def _argumentos(self, comando):
+        if comando == "/agent":
+            return [item["id"] for item in self.cli.agentes]
+        if comando == "/skills":
+            return [*self.cli.catalogo_skills, "off", "reset"]
+        if comando == "/workspace":
+            return [item["id"] for item in self.cli.workspaces]
+        if comando == "/session":
+            return ["crear", "create", "listar", "list", "abrir", "open", "eliminar", "delete"]
+        if comando == "/compact":
+            return ["activar", "desactivar", "on", "off"]
+        return []
+
+
+def _teclas_entrada():
+    teclas = KeyBindings()
+
+    @teclas.add("enter")
+    def enviar(evento):
+        evento.current_buffer.validate_and_handle()
+
+    @teclas.add("escape", "enter", eager=True)
+    def nueva_linea(evento):
+        evento.current_buffer.insert_text("\n")
+
+    return teclas
 
 
 class ErrorCLI(Exception):
@@ -312,6 +397,8 @@ class ChatCLI:
         self.agente = None
         self.datos_agente = {}
         self.catalogo_skills = {}
+        self.workspaces = []
+        self._sesion_entrada = None
         self.skills_override = None
         self.mensajes = []
         self.pendiente = False
@@ -349,10 +436,19 @@ class ChatCLI:
 
         while True:
             try:
-                entrada = Prompt.ask("\n[bold green]>[/bold green]")
-            except (EOFError, KeyboardInterrupt):
-                console.print("\nSesión cerrada.")
-                return
+                entrada = self._leer_entrada()
+            except KeyboardInterrupt:
+                console.print("\nEntrada cancelada.")
+                continue
+            except EOFError:
+                try:
+                    if self._cmd_exit("") is False:
+                        console.print("\nSesión cerrada.")
+                        return
+                except (EOFError, KeyboardInterrupt):
+                    console.print("\nSesión cerrada.")
+                    return
+                continue
             texto = entrada.strip()
             if not texto:
                 continue
@@ -364,6 +460,30 @@ class ChatCLI:
                     console.print("\nComando cancelado.")
                 continue
             self._enviar_mensaje(entrada)
+
+    def _leer_entrada(self):
+        if not _es_terminal():
+            return Prompt.ask("\n[bold green]>[/bold green]")
+        if self._sesion_entrada is None:
+            self._sesion_entrada = PromptSession(
+                history=HistorialSeguro(str(_ruta_historial())),
+                completer=CompletadorCLI(self),
+                complete_while_typing=False,
+                key_bindings=_teclas_entrada(),
+                multiline=True,
+                color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+            )
+        return self._sesion_entrada.prompt("> ", bottom_toolbar=self._barra_estado)
+
+    def _barra_estado(self):
+        skills = ", ".join(self._skills_activas()) or "ninguna"
+        total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
+        tokens = str(total) if type(total) is int else "—"
+        return (
+            f" Agente: {self.agente or 'ninguno'} | Skills: {skills}"
+            f" | Workspace: {self.workspace_id or 'ninguno'}"
+            f" | Sesión: {self.sesion_id or 'ninguna'} | Tokens: {tokens} "
+        )
 
     def _enviar_mensaje(self, texto):
         if self.sesion_id is not None:
@@ -504,6 +624,7 @@ class ChatCLI:
             for item in workspaces
         ):
             raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
+        self.workspaces = workspaces
         if not any(item["id"] == identificador for item in workspaces):
             raise ErrorCLI(f"No existe el workspace '{identificador}'.")
 
@@ -898,6 +1019,7 @@ class ChatCLI:
             and isinstance(item.get("nombre"), str) for item in workspaces
         ):
             raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
+        self.workspaces = workspaces
         if not argumento:
             tabla = Table(title="Workspaces")
             tabla.add_column("#", style="green")
