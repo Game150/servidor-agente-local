@@ -16,6 +16,7 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.output import ColorDepth
+from prompt_toolkit.styles import Style as EstiloPrompt
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
@@ -68,11 +69,24 @@ def _es_terminal():
 
 
 def _aviso(mensaje):
-    console.print(Text(f"Aviso: {mensaje}", style=tema.AVISO))
+    _notificacion("aviso", "Aviso", mensaje, tema.AVISO)
 
 
 def _error_ui(mensaje):
-    console.print(Text(f"Error: {mensaje}", style=tema.ERROR))
+    _notificacion("error", "Error", mensaje, tema.ERROR)
+
+
+def _notificacion(tipo, etiqueta, mensaje, estilo):
+    simple = not _es_terminal() or "NO_COLOR" in os.environ or getattr(console, "simple", False)
+    console.print(Text(f"{tema.simbolo(tipo, simple)} {etiqueta}: {mensaje}", style=estilo))
+
+
+def _informacion(mensaje):
+    _notificacion("informacion", "Información", mensaje, tema.INFORMACION)
+
+
+def _exito(mensaje):
+    _notificacion("exito", "Listo", mensaje, tema.EXITO)
 
 
 def _encabezado(nombre, estilo):
@@ -150,16 +164,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             self.skills_override = self._validar_skills(self.skills_solicitadas)
         if self.workspace_id is not None:
             self._validar_workspace(self.workspace_id)
-        console.print(Panel.fit(
-            f"[{tema.ACENTO}]servidor-agente-local[/{tema.ACENTO}]\n"
-            f"[{tema.ATENUADO}]{escape(self.api.base_url)}[/{tema.ATENUADO}]",
-            border_style=tema.ACENTO,
-        ))
-        self._mostrar_seleccion()
-        console.print(
-            f"[{tema.ATENUADO}]Usa /paste para mensajes multilínea y /help para ver los comandos. "
-            f"El primer mensaje puede cargar el motor.[/{tema.ATENUADO}]"
-        )
+        self._mostrar_inicio()
 
         while True:
             try:
@@ -198,6 +203,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
                 complete_while_typing=False,
                 key_bindings=_teclas_entrada(),
                 multiline=True,
+                style=EstiloPrompt.from_dict(tema.PT_ESTILOS),
                 color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
             )
             if not self.simple and "NO_COLOR" not in os.environ:
@@ -210,11 +216,23 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         skills = ", ".join(self._skills_activas()) or "ninguna"
         total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
         tokens = str(total) if type(total) is int else "-"
-        return (
-            f" Agente: {self.agente or 'ninguno'} | Skills: {skills}"
-            f" | Workspace: {self.workspace_id or 'ninguno'}"
-            f" | Sesión: {self.sesion_id or 'ninguna'} | Tokens: {tokens} "
-        )
+        valores = [self.agente or "ninguno", skills, self.workspace_id or "ninguno",
+                   self.sesion_id or "ninguna", tokens]
+        etiquetas = ["Agente", "Skills", "Workspace", "Sesión", "Tokens"]
+        separador = tema.SEPARACION_SIMPLE if self.simple or "NO_COLOR" in os.environ else tema.SEPARACION
+        segmentos = [f"{clave}: {valor}" for clave, valor in zip(etiquetas, valores)]
+        texto = separador.join(segmentos)
+        if _es_terminal() and len(texto) > console.width:
+            texto = separador.join(valores)
+        return texto
+
+    def _mostrar_inicio(self):
+        console.print(Text("servidor-agente-local", style=tema.ACENTO))
+        console.print(Text(self.api.base_url, style=tema.ATENUADO))
+        console.print(Text(self._barra_estado(), style=tema.ATENUADO))
+        console.print(Text("/ayuda · /agente · /habilidades · /salir", style=tema.ATENUADO))
+        if self.workspace_id and not self._requiere_workspace():
+            _aviso("El workspace no da acceso a archivos por sí solo. Activa la skill archivos con /habilidades.")
 
     def _enviar_mensaje(self, texto):
         if self.sesion_id is not None:
@@ -339,8 +357,10 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
 
     @staticmethod
     def _confirmar(pregunta):
+        simple = not _es_terminal() or "NO_COLOR" in os.environ or getattr(console, "simple", False)
         return Prompt.ask(
-            f"[{tema.INFORMACION}]Confirmación:[/{tema.INFORMACION}] {escape(pregunta)}",
+            f"[{tema.INFORMACION}]{tema.simbolo('informacion', simple)} Confirmación:"
+            f"[/{tema.INFORMACION}] {escape(pregunta)}",
             choices=["s", "n"], default="n",
         ).lower() == "s"
 

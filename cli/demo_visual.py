@@ -19,13 +19,15 @@ def mostrar_demo(simple=False):
     _preparar_salida()
     simple = _modo_simple(simple)
     aplicacion.console.simple = simple
-    cli = aplicacion.ChatCLI(None, simple=simple)
+    from types import SimpleNamespace
+    cli = aplicacion.ChatCLI(SimpleNamespace(base_url="http://localhost:8000"), simple=simple)
     cli.agente = "Asistente"
     cli.datos_agente = {"skills": ["web"]}
     cli.workspace_id = "proyecto"
     cli.sesion_id = "ejemplo"
     cli.ultimo_uso = {"total_tokens": 128}
 
+    cli._mostrar_inicio()
     aplicacion.mostrar_usuario(aplicacion.console, "¿Cómo organizo una tarea pequeña?")
     aplicacion._encabezado(cli.agente, tema.ASISTENTE)
     salida = aplicacion.SalidaMarkdown()
@@ -44,6 +46,8 @@ def mostrar_demo(simple=False):
     larga.cerrar()
     aplicacion._error_ui("Ejemplo de error.")
     aplicacion._aviso("Ejemplo de aviso.")
+    aplicacion._informacion("Ejemplo de información.")
+    aplicacion._exito("Ejemplo de confirmación.")
     cli._mostrar_sesion({
         "estado": "aprobacion", "plan": [], "mensajes": [],
         "aprobacion": {
@@ -51,11 +55,11 @@ def mostrar_demo(simple=False):
             "diff": "--- anterior\n+++ nuevo\n@@ -1 +1 @@\n-hola\n+hola, mundo\n",
         },
     })
-    aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
     if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
         aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
     else:
         aplicacion.console.print(_recuadro_simulado(simple, aplicacion.console.width, demo=True))
+    aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
 
 
 if __name__ == "__main__":
