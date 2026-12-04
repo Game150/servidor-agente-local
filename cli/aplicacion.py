@@ -1,0 +1,388 @@
+"""Aplicación interactiva para conversar con la API local."""
+
+import argparse
+import difflib
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.output import ColorDepth
+from rich.console import Console
+from rich.live import Live
+from rich.markdown import Markdown
+from rich.markup import escape
+from rich.panel import Panel
+from rich.prompt import Prompt
+from rich.syntax import Syntax
+from rich.table import Table
+from rich.text import Text
+
+
+from cli.cliente_api import (
+    ClienteAPI, ErrorAutenticacion, ErrorCLI, EventoSSE, ResultadoFlujo,
+    construir_solicitud, iterar_eventos_sse,
+)
+from cli.comandos import COMANDOS, COMANDOS_POR_ALIAS, Comando
+from cli.entrada import (
+    CompletadorCLI, HistorialSeguro, _ruta_historial, _teclas_decision, _teclas_entrada,
+)
+from cli.vista import SalidaMarkdown as _SalidaMarkdown
+from cli.manejadores import ManejadoresCLI
+from cli.seleccion import SeleccionCLI
+from cli.sesiones import SesionesCLI
+
+
+URL_PREDETERMINADA = "http://127.0.0.1:8000"
+console = Console(no_color="NO_COLOR" in os.environ)
+
+
+def _es_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _aviso(mensaje):
+    console.print(Text(f"Aviso: {mensaje}", style="yellow"))
+
+
+def _error_ui(mensaje):
+    console.print(Text(f"Error: {mensaje}", style="bold red"))
+
+
+def _encabezado(nombre, estilo):
+    console.print(Text(f"\n{nombre}", style=estilo))
+
+
+def _preguntar_conservar():
+    pregunta = "¿Mantener la respuesta parcial o descartarla? [m/d] "
+    try:
+        if not _es_terminal():
+            return Prompt.ask(pregunta, choices=["m", "d"], default="d").lower() == "m"
+        sesion = PromptSession(
+            key_bindings=_teclas_decision(),
+            color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+        )
+        return sesion.prompt(pregunta)
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+class SalidaMarkdown(_SalidaMarkdown):
+    def __init__(self):
+        super().__init__(console)
+
+
+class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
+    """REPL para API: skills y herramientas permanecen bajo control del servidor."""
+
+    def __init__(self, api, agente_solicitado=None, workspace_id=None, skills_solicitadas=None):
+        self.api = api
+        self.agente_solicitado = agente_solicitado
+        self.workspace_id = workspace_id
+        self.skills_solicitadas = skills_solicitadas
+        self.agentes = []
+        self.agente = None
+        self.datos_agente = {}
+        self.catalogo_skills = {}
+        self.workspaces = []
+        self._sesion_entrada = None
+        self.skills_override = None
+        self.mensajes = []
+        self.pendiente = False
+        self.compactar = False
+        self.ultima_duracion = None
+        self.ultimo_uso = None
+        self.sesion_id = None
+        self.estado_sesion = None
+        self.plan = []
+        self.cantidad_mensajes_sesion = 0
+        self.aprobacion_id = None
+
+    @property
+    def _consola(self):
+        return console
+
+    def _aviso(self, mensaje):
+        _aviso(mensaje)
+
+    def _error_ui(self, mensaje):
+        _error_ui(mensaje)
+
+    def _encabezado(self, nombre, estilo):
+        _encabezado(nombre, estilo)
+
+    def ejecutar(self):
+        self.agentes = self._cargar_agentes()
+        self.agente = self._elegir_agente(self.agente_solicitado)
+        if self.agente is None:
+            console.print("Inicio cancelado.")
+            return
+        self._cargar_datos_agente()
+        self._actualizar_skills()
+        if self.skills_solicitadas is not None:
+            self.skills_override = self._validar_skills(self.skills_solicitadas)
+        if self.workspace_id is not None:
+            self._validar_workspace(self.workspace_id)
+        console.print(Panel.fit(
+            f"[bold magenta]servidor-agente-local[/bold magenta]\n"
+            f"[dim]{escape(self.api.base_url)}[/dim]",
+            border_style="magenta",
+        ))
+        self._mostrar_seleccion()
+        console.print(
+            "[dim]Usa /paste para mensajes multilínea y /help para ver los comandos. "
+            "El primer mensaje puede cargar el motor.[/dim]"
+        )
+
+        while True:
+            try:
+                entrada = self._leer_entrada()
+            except KeyboardInterrupt:
+                _aviso("Entrada cancelada.")
+                continue
+            except EOFError:
+                try:
+                    if self._cmd_exit("") is False:
+                        console.print("\nSesión cerrada.")
+                        return
+                except (EOFError, KeyboardInterrupt):
+                    console.print("\nSesión cerrada.")
+                    return
+                continue
+            texto = entrada.strip()
+            if not texto:
+                continue
+            if texto.startswith("/"):
+                try:
+                    if not self._comando(texto):
+                        return
+                except KeyboardInterrupt:
+                    _aviso("Comando cancelado.")
+                continue
+            self._enviar_mensaje(entrada)
+
+    def _leer_entrada(self):
+        if not _es_terminal():
+            return Prompt.ask("\n[bold green]>[/bold green]")
+        if self._sesion_entrada is None:
+            self._sesion_entrada = PromptSession(
+                history=HistorialSeguro(str(_ruta_historial())),
+                completer=CompletadorCLI(self),
+                complete_while_typing=False,
+                key_bindings=_teclas_entrada(),
+                multiline=True,
+                color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+            )
+        return self._sesion_entrada.prompt("> ", bottom_toolbar=self._barra_estado)
+
+    def _barra_estado(self):
+        skills = ", ".join(self._skills_activas()) or "ninguna"
+        total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
+        tokens = str(total) if type(total) is int else "—"
+        return (
+            f" Agente: {self.agente or 'ninguno'} | Skills: {skills}"
+            f" | Workspace: {self.workspace_id or 'ninguno'}"
+            f" | Sesión: {self.sesion_id or 'ninguna'} | Tokens: {tokens} "
+        )
+
+    def _enviar_mensaje(self, texto):
+        if self.sesion_id is not None:
+            if self.estado_sesion == "aprobacion":
+                _aviso("Hay un cambio pendiente. Usa /aprobar o /rechazar.")
+                return
+            _encabezado("Tú", "bold green")
+            console.print(Text(texto))
+            self._enviar_turno_sesion(texto)
+            return
+        if self.pendiente:
+            _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            return
+        if self._requiere_workspace() and not self.workspace_id:
+            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
+            return
+        _encabezado("Tú", "bold green")
+        console.print(Text(texto))
+        self.mensajes.append({"role": "user", "content": texto})
+        self.pendiente = True
+        self._enviar_turno()
+
+    def _pegar_mensaje(self):
+        if self.pendiente:
+            _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            return
+        if self._requiere_workspace() and not self.workspace_id:
+            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
+            return
+        console.print("Escribe o pega el mensaje; /fin en una línea lo envía y /cancelar lo descarta.")
+        lineas = []
+        try:
+            while True:
+                linea = console.input()
+                if linea in ("/cancel", "/cancelar"):
+                    console.print("Mensaje descartado.")
+                    return
+                if linea in ("/end", "/fin"):
+                    break
+                lineas.append(linea)
+        except (EOFError, KeyboardInterrupt):
+            _aviso("Mensaje descartado.")
+            return
+        texto = "\n".join(lineas)
+        if not texto.strip():
+            _aviso("El mensaje está vacío.")
+            return
+        self._enviar_mensaje(texto)
+
+
+    @staticmethod
+    def _elegir_id(elementos, nombre):
+        while True:
+            eleccion = Prompt.ask(
+                f"{nombre} (número o ID; Enter o /cancelar para cancelar)", default="",
+                show_default=False,
+            ).strip()
+            if not eleccion or eleccion in ("/cancel", "/cancelar"):
+                return None
+            if eleccion.isdigit() and 1 <= int(eleccion) <= len(elementos):
+                return elementos[int(eleccion) - 1]["id"]
+            if any(item["id"] == eleccion for item in elementos):
+                return eleccion
+            _aviso("Selecciona un número o ID de la lista, o cancela con Enter.")
+
+
+    def _enviar_turno(self):
+        cuerpo = construir_solicitud(
+            self.agente,
+            self.mensajes,
+            skills=self.skills_override,
+            workspace_id=self.workspace_id,
+            compactar=self.compactar,
+        )
+        salida = SalidaMarkdown()
+        _encabezado(self.agente or "Asistente", "bold cyan")
+        inicio = time.monotonic()
+        self.ultimo_uso = None
+        espera = console.status("Esperando respuesta de la API...", spinner="dots")
+        espera.start()
+        interrumpido = False
+        try:
+            resultado = self.api.completar_stream(cuerpo, salida.agregar)
+        except KeyboardInterrupt:
+            interrumpido = True
+        except ErrorCLI as error:
+            _error_ui(str(error))
+            _aviso("El mensaje sigue pendiente; revisa el estado antes de usar /retry.")
+            return
+        finally:
+            espera.stop()
+            salida.cerrar()
+            self.ultima_duracion = time.monotonic() - inicio
+
+        if interrumpido:
+            self._resolver_interrupcion(salida.texto)
+            return
+        self.ultimo_uso = resultado.uso
+        if resultado.motivo_fin == "length":
+            _aviso("Respuesta incompleta: se alcanzó el límite de tokens.")
+            _aviso("El mensaje sigue pendiente; /retry puede volver a ejecutar skills.")
+            return
+        if not resultado.texto.strip():
+            _aviso("La API no devolvió texto final; el mensaje sigue pendiente.")
+            return
+        if resultado.mensajes_compactados is not None:
+            self.mensajes = resultado.mensajes_compactados
+        self.mensajes.append({"role": "assistant", "content": resultado.texto})
+        self.pendiente = False
+        tokens = resultado.uso.get("total_tokens") if resultado.uso else None
+        resumen = f"{self.ultima_duracion:.1f} s"
+        if type(tokens) is int:
+            resumen += f"  ·  {tokens} tokens"
+        else:
+            resumen += "  ·  tokens no disponibles"
+        console.print(f"[dim]{resumen}[/dim]")
+
+    def _resolver_interrupcion(self, texto):
+        _aviso("Respuesta interrumpida; comprueba los posibles efectos de skills.")
+        if not texto.strip():
+            _aviso("No se recibió texto; el turno sigue pendiente para /retry o /discard.")
+        elif _preguntar_conservar():
+            self.mensajes.append({"role": "assistant", "content": texto})
+            self.pendiente = False
+            _aviso("Respuesta parcial conservada en el historial.")
+        else:
+            _aviso("Respuesta parcial descartada; el turno sigue pendiente para /retry o /discard.")
+
+
+    @staticmethod
+    def _confirmar(pregunta):
+        return Prompt.ask(
+            f"[bold cyan]Confirmación:[/bold cyan] {escape(pregunta)}",
+            choices=["s", "n"], default="n",
+        ).lower() == "s"
+
+    @staticmethod
+    def _ayuda():
+        console.print("[bold]Comandos[/bold]")
+        for comando in COMANDOS:
+            nombres = ", ".join((comando.nombre, *comando.alias))
+            console.print(Text(f"{nombres} {comando.argumentos}  {comando.descripcion}"))
+        console.print(
+            "Enter cancela los menús. /fin envía y /cancelar descarta en /pegar.\n"
+            "Las skills se ejecutan en el servidor; el CLI no ejecuta comandos locales."
+        )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Chat interactivo para servidor-agente-local.")
+    parser.add_argument(
+        "--server", help="URL base de la API; omite la selección interactiva.",
+    )
+    parser.add_argument("--agent", help="ID de agente; si se omite, se elige al iniciar.")
+    parser.add_argument("--workspace", help="ID de workspace permitido.")
+    parser.add_argument(
+        "--skill", action="append", dest="skills",
+        help="Skill habilitada para esta sesión; puede repetirse hasta dos veces.",
+    )
+    args = parser.parse_args(argv)
+    try:
+        servidor_default = os.environ.get("SERVIDOR_URL") or URL_PREDETERMINADA
+        servidor = args.server
+        while True:
+            if servidor is None:
+                servidor = Prompt.ask("URL del servidor", default=servidor_default).strip()
+            clave = os.environ.get("API_KEY") if (
+                args.server is not None or servidor.rstrip("/") == servidor_default.rstrip("/")
+            ) else None
+            while True:
+                try:
+                    with ClienteAPI(servidor, clave) as api:
+                        ChatCLI(api, args.agent, args.workspace, args.skills).ejecutar()
+                    return 0
+                except ErrorAutenticacion as error:
+                    _error_ui(str(error))
+                    console.print("Introduce la API key para este servidor; no se guardará.")
+                    clave = Prompt.ask("API key (Enter cancela)", password=True, default="")
+                    if not clave:
+                        return 1
+                except (ErrorCLI, httpx.HTTPError) as error:
+                    _error_ui(str(error))
+                    if args.server is not None:
+                        return 1
+                    console.print("Elige otro servidor o usa Ctrl+C para salir.")
+                    servidor = None
+                    break
+    except (EOFError, KeyboardInterrupt):
+        console.print("\nCLI cancelado.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
