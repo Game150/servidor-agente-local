@@ -2,6 +2,7 @@
 
 from rich.live import Live
 from rich.markdown import Markdown
+from cli import tema
 
 
 class SalidaMarkdown:
@@ -16,7 +17,7 @@ class SalidaMarkdown:
         self.texto += fragmento
         if not self._consola.is_terminal:
             return
-        renderizado = Markdown(self.texto, code_theme="monokai")
+        renderizado = Markdown(self.texto, code_theme=tema.CODIGO)
         if self.vivo is None:
             self.vivo = Live(
                 renderizado, console=self._consola, refresh_per_second=8,
@@ -31,4 +32,4 @@ class SalidaMarkdown:
             self.vivo.stop()
             self.vivo = None
         elif self.texto:
-            self._consola.print(Markdown(self.texto, code_theme="monokai"))
+            self._consola.print(Markdown(self.texto, code_theme=tema.CODIGO))

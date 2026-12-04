@@ -10,6 +10,7 @@ from rich.table import Table
 from rich.text import Text
 
 from cli.cliente_api import ErrorCLI
+from cli import tema
 
 
 class SesionesCLI:
@@ -76,7 +77,7 @@ class SesionesCLI:
         elif estado == "lista" and mensajes:
             ultimo = mensajes[-1]
             if isinstance(ultimo, dict) and ultimo.get("role") == "assistant" and isinstance(ultimo.get("content"), str):
-                self._encabezado(self.agente or "Asistente", "bold cyan")
+                self._encabezado(self.agente or "Asistente", tema.ASISTENTE)
                 self._consola.print(Markdown(ultimo["content"]))
         elif estado in ("ejecutando", "interrumpida"):
             self._aviso(f"Sesión {estado}; no se reintentará automáticamente.")
@@ -101,7 +102,7 @@ class SesionesCLI:
 
     def _mostrar_plan(self):
         if not self.plan:
-            self._consola.print("[dim]Sin plan publicado.[/dim]")
+            self._consola.print(Text("Sin plan publicado.", style=tema.ATENUADO))
             return
         tabla = Table(title="Plan de la tarea")
         tabla.add_column("Estado")

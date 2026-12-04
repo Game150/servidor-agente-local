@@ -40,6 +40,7 @@ from cli.vista import SalidaMarkdown as _SalidaMarkdown
 from cli.manejadores import ManejadoresCLI
 from cli.seleccion import SeleccionCLI
 from cli.sesiones import SesionesCLI
+from cli import tema
 
 
 URL_PREDETERMINADA = "http://127.0.0.1:8000"
@@ -65,11 +66,11 @@ def _es_terminal():
 
 
 def _aviso(mensaje):
-    console.print(Text(f"Aviso: {mensaje}", style="yellow"))
+    console.print(Text(f"Aviso: {mensaje}", style=tema.AVISO))
 
 
 def _error_ui(mensaje):
-    console.print(Text(f"Error: {mensaje}", style="bold red"))
+    console.print(Text(f"Error: {mensaje}", style=tema.ERROR))
 
 
 def _encabezado(nombre, estilo):
@@ -148,14 +149,14 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         if self.workspace_id is not None:
             self._validar_workspace(self.workspace_id)
         console.print(Panel.fit(
-            f"[bold magenta]servidor-agente-local[/bold magenta]\n"
-            f"[dim]{escape(self.api.base_url)}[/dim]",
-            border_style="magenta",
+            f"[{tema.ACENTO}]servidor-agente-local[/{tema.ACENTO}]\n"
+            f"[{tema.ATENUADO}]{escape(self.api.base_url)}[/{tema.ATENUADO}]",
+            border_style=tema.ACENTO,
         ))
         self._mostrar_seleccion()
         console.print(
-            "[dim]Usa /paste para mensajes multilínea y /help para ver los comandos. "
-            "El primer mensaje puede cargar el motor.[/dim]"
+            f"[{tema.ATENUADO}]Usa /paste para mensajes multilínea y /help para ver los comandos. "
+            f"El primer mensaje puede cargar el motor.[/{tema.ATENUADO}]"
         )
 
         while True:
@@ -218,7 +219,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             if self.estado_sesion == "aprobacion":
                 _aviso("Hay un cambio pendiente. Usa /aprobar o /rechazar.")
                 return
-            _encabezado("Tú", "bold green")
+            _encabezado("Tú", tema.USUARIO)
             console.print(Text(texto))
             self._enviar_turno_sesion(texto)
             return
@@ -228,7 +229,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         if self._requiere_workspace() and not self.workspace_id:
             _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
             return
-        _encabezado("Tú", "bold green")
+        _encabezado("Tú", tema.USUARIO)
         console.print(Text(texto))
         self.mensajes.append({"role": "user", "content": texto})
         self.pendiente = True
@@ -287,7 +288,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             compactar=self.compactar,
         )
         salida = SalidaMarkdown()
-        _encabezado(self.agente or "Asistente", "bold cyan")
+        _encabezado(self.agente or "Asistente", tema.ASISTENTE)
         inicio = time.monotonic()
         self.ultimo_uso = None
         espera = console.status("Esperando respuesta de la API...", spinner="dots")
@@ -327,7 +328,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             resumen += f"  ·  {tokens} tokens"
         else:
             resumen += "  ·  tokens no disponibles"
-        console.print(f"[dim]{resumen}[/dim]")
+        console.print(Text(resumen, style=tema.ATENUADO))
 
     def _resolver_interrupcion(self, texto):
         _aviso("Respuesta interrumpida; comprueba los posibles efectos de skills.")
@@ -344,13 +345,13 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     @staticmethod
     def _confirmar(pregunta):
         return Prompt.ask(
-            f"[bold cyan]Confirmación:[/bold cyan] {escape(pregunta)}",
+            f"[{tema.INFORMACION}]Confirmación:[/{tema.INFORMACION}] {escape(pregunta)}",
             choices=["s", "n"], default="n",
         ).lower() == "s"
 
     @staticmethod
     def _ayuda():
-        console.print("[bold]Comandos[/bold]")
+        console.print(Text("Comandos", style=tema.TITULO))
         for comando in COMANDOS:
             nombres = ", ".join((comando.nombre, *comando.alias))
             console.print(Text(f"{nombres} {comando.argumentos}  {comando.descripcion}"))
@@ -376,6 +377,7 @@ def main(argv=None):
     _preparar_salida()
     if isinstance(console, ConsolaCLI):
         console.simple = _modo_simple(args.simple)
+        console.no_color = console.simple or "NO_COLOR" in os.environ
     try:
         servidor_default = os.environ.get("SERVIDOR_URL") or URL_PREDETERMINADA
         servidor = args.server

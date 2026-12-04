@@ -11,6 +11,7 @@ if __package__ in (None, ""):
 from rich.text import Text
 
 from cli import aplicacion
+from cli import tema
 from cli.entrada import _modo_simple, _preparar_salida, _recuadro_simulado
 
 
@@ -25,9 +26,9 @@ def mostrar_demo(simple=False):
     cli.sesion_id = "ejemplo"
     cli.ultimo_uso = {"total_tokens": 128}
 
-    aplicacion._encabezado("Tú", "bold green")
+    aplicacion._encabezado("Tú", tema.USUARIO)
     aplicacion.console.print(Text("¿Cómo organizo una tarea pequeña?"))
-    aplicacion._encabezado(cli.agente, "bold cyan")
+    aplicacion._encabezado(cli.agente, tema.ASISTENTE)
     salida = aplicacion.SalidaMarkdown()
     salida.agregar(
         "Una forma sencilla es dividir el trabajo:\n\n"
@@ -36,8 +37,8 @@ def mostrar_demo(simple=False):
         "| Etapa | Estado |\n| --- | --- |\n| Preparación | Lista |\n"
     )
     salida.cerrar()
-    aplicacion.console.print("[dim]1.2 s  ·  128 tokens[/dim]")
-    aplicacion._encabezado("Respuesta larga", "bold cyan")
+    aplicacion.console.print(Text("1.2 s  ·  128 tokens", style=tema.ATENUADO))
+    aplicacion._encabezado("Respuesta larga", tema.ASISTENTE)
     larga = aplicacion.SalidaMarkdown()
     larga.agregar("\n\n".join(f"Párrafo {n}: una explicación de ejemplo." for n in range(1, 21)))
     larga.cerrar()
@@ -50,7 +51,7 @@ def mostrar_demo(simple=False):
             "diff": "--- anterior\n+++ nuevo\n@@ -1 +1 @@\n-hola\n+hola, mundo\n",
         },
     })
-    aplicacion.console.print(Text(cli._barra_estado(), style="reverse"))
+    aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
     if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
         aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
     else:

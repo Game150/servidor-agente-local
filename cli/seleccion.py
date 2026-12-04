@@ -8,6 +8,7 @@ from rich.table import Table
 from rich.text import Text
 
 from cli.cliente_api import ErrorCLI
+from cli import tema
 
 
 class SeleccionCLI:
@@ -28,8 +29,8 @@ class SeleccionCLI:
             if not any(item["id"] == solicitado for item in self.agentes):
                 raise ErrorCLI(f"No existe el agente '{solicitado}'.")
             return solicitado
-        tabla = Table(title="Agentes", show_header=True, header_style="bold cyan")
-        tabla.add_column("#", style="green")
+        tabla = Table(title="Agentes", show_header=True, header_style=tema.ASISTENTE)
+        tabla.add_column("#", style=tema.USUARIO)
         tabla.add_column("ID")
         for indice, item in enumerate(self.agentes, 1):
             tabla.add_row(str(indice), Text(item["id"]))
@@ -97,11 +98,11 @@ class SeleccionCLI:
 
     def _mostrar_seleccion(self):
         self._consola.print(
-            f"[bold cyan]Agente:[/bold cyan] {escape(self.agente)}"
-            f"  [bold cyan]Workspace:[/bold cyan] {escape(self.workspace_id or 'ninguno')}"
+            f"[{tema.ACENTO}]Agente:[/{tema.ACENTO}] {escape(self.agente)}"
+            f"  [{tema.ACENTO}]Workspace:[/{tema.ACENTO}] {escape(self.workspace_id or 'ninguno')}"
         )
         activas = ", ".join(self._skills_activas()) or "ninguna"
-        self._consola.print(f"[bold cyan]Skills:[/bold cyan] {escape(activas)}")
+        self._consola.print(f"[{tema.ACENTO}]Skills:[/{tema.ACENTO}] {escape(activas)}")
         if self.workspace_id and not self._requiere_workspace():
             self._aviso(
                 "El workspace no da acceso a archivos por sí solo. "
@@ -127,8 +128,8 @@ class SeleccionCLI:
     def _comando_skills(self, argumento):
         self._actualizar_skills()
         if not argumento:
-            tabla = Table(title="Skills (máximo dos en una solicitud)", header_style="bold cyan")
-            tabla.add_column("#", style="green")
+            tabla = Table(title="Skills (máximo dos en una solicitud)", header_style=tema.ASISTENTE)
+            tabla.add_column("#", style=tema.USUARIO)
             tabla.add_column("Estado")
             tabla.add_column("ID")
             tabla.add_column("Nombre")
@@ -175,8 +176,8 @@ class SeleccionCLI:
             raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
         self.workspaces = workspaces
         if not argumento:
-            tabla = Table(title="Workspaces", header_style="bold cyan")
-            tabla.add_column("#", style="green")
+            tabla = Table(title="Workspaces", header_style=tema.ASISTENTE)
+            tabla.add_column("#", style=tema.USUARIO)
             tabla.add_column("ID")
             tabla.add_column("Nombre")
             for indice, item in enumerate(workspaces, 1):
@@ -211,7 +212,7 @@ class SeleccionCLI:
 
     def _mostrar_estado(self):
         tabla = Table(title="Estado de la sesión", show_header=False)
-        tabla.add_column("Campo", style="cyan")
+        tabla.add_column("Campo", style=tema.ACENTO)
         tabla.add_column("Valor")
         tabla.add_row("API", Text(self.api.base_url))
         tabla.add_row("Agente", Text(self.agente))

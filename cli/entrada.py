@@ -9,11 +9,11 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Dimension, HSplit, VSplit, Window
-from rich import box
 from rich.panel import Panel
 from rich.text import Text
 
 from cli.comandos import COMANDOS_POR_ALIAS
+from cli import tema
 
 
 def _salida_utf8():
@@ -36,7 +36,7 @@ def _preparar_salida():
 def _recuadro_simulado(simple=False, ancho=100, demo=False):
     return Panel(
         Text("Escribe tu mensaje aquí..." if demo else "Escribe tu mensaje debajo."),
-        title="Entrada simulada" if demo else "Entrada", box=box.ASCII if simple else box.ROUNDED,
+        title="Entrada simulada" if demo else "Entrada", box=tema.borde(simple),
         width=min(ancho, 100),
     )
 
@@ -48,14 +48,15 @@ def _enmarcar_sesion(sesion):
 
     def borde(izquierda, derecha):
         return VSplit([
-            Window(char=izquierda, width=1), Window(char="─"),
+            Window(char=izquierda, width=1), Window(char=tema.MARCO[4]),
             Window(char=derecha, width=1),
         ], height=1)
 
+    superior_i, superior_d, inferior_i, inferior_d, _, vertical = tema.MARCO
     marco = HSplit([
-        borde("╭", "╮"),
-        VSplit([Window(char="│", width=1), entrada, Window(char="│", width=1)]),
-        borde("╰", "╯"),
+        borde(superior_i, superior_d),
+        VSplit([Window(char=vertical, width=1), entrada, Window(char=vertical, width=1)]),
+        borde(inferior_i, inferior_d),
     ], width=Dimension(preferred=100, max=100))
     layout.children[0] = VSplit([marco, Window(width=Dimension(preferred=0))])
 
