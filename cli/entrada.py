@@ -1,5 +1,6 @@
 """Historial, completado y teclas de entrada."""
 
+import codecs
 import os
 import sys
 from pathlib import Path
@@ -7,8 +8,56 @@ from pathlib import Path
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import Dimension, HSplit, VSplit, Window
+from rich import box
+from rich.panel import Panel
+from rich.text import Text
 
 from cli.comandos import COMANDOS_POR_ALIAS
+
+
+def _salida_utf8():
+    try:
+        return codecs.lookup(sys.stdout.encoding or "").name == "utf-8"
+    except LookupError:
+        return False
+
+
+def _modo_simple(solicitado=False):
+    variable = os.environ.get("CLI_SIMPLE", "").strip().lower()
+    return solicitado or variable in ("1", "true", "yes", "on", "si", "sí") or not _salida_utf8()
+
+
+def _preparar_salida():
+    if not _salida_utf8() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
+def _recuadro_simulado(simple=False, ancho=100, demo=False):
+    return Panel(
+        Text("Escribe tu mensaje aquí..." if demo else "Escribe tu mensaje debajo."),
+        title="Entrada simulada" if demo else "Entrada", box=box.ASCII if simple else box.ROUNDED,
+        width=min(ancho, 100),
+    )
+
+
+def _enmarcar_sesion(sesion):
+    """Conserva el control y los menús de PromptSession dentro del marco."""
+    layout = sesion.app.layout.container
+    entrada = layout.children[0].alternative_content
+
+    def borde(izquierda, derecha):
+        return VSplit([
+            Window(char=izquierda, width=1), Window(char="─"),
+            Window(char=derecha, width=1),
+        ], height=1)
+
+    marco = HSplit([
+        borde("╭", "╮"),
+        VSplit([Window(char="│", width=1), entrada, Window(char="│", width=1)]),
+        borde("╰", "╯"),
+    ], width=Dimension(preferred=100, max=100))
+    layout.children[0] = VSplit([marco, Window(width=Dimension(preferred=0))])
 
 
 def _ruta_historial():

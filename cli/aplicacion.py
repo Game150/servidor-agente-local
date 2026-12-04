@@ -33,7 +33,8 @@ from cli.cliente_api import (
 )
 from cli.comandos import COMANDOS, COMANDOS_POR_ALIAS, Comando
 from cli.entrada import (
-    CompletadorCLI, HistorialSeguro, _ruta_historial, _teclas_decision, _teclas_entrada,
+    CompletadorCLI, HistorialSeguro, _enmarcar_sesion, _modo_simple, _preparar_salida,
+    _recuadro_simulado, _ruta_historial, _teclas_decision, _teclas_entrada,
 )
 from cli.vista import SalidaMarkdown as _SalidaMarkdown
 from cli.manejadores import ManejadoresCLI
@@ -42,7 +43,21 @@ from cli.sesiones import SesionesCLI
 
 
 URL_PREDETERMINADA = "http://127.0.0.1:8000"
-console = Console(no_color="NO_COLOR" in os.environ)
+class ConsolaCLI(Console):
+    simple = False
+
+    @property
+    def options(self):
+        opciones = super().options
+        if self.simple or "NO_COLOR" in os.environ or not _es_terminal():
+            opciones.encoding = "ascii"
+        return opciones
+
+
+console = ConsolaCLI(
+    no_color="NO_COLOR" in os.environ,
+    force_interactive=False if "NO_COLOR" in os.environ else None,
+)
 
 
 def _es_terminal():
@@ -83,11 +98,12 @@ class SalidaMarkdown(_SalidaMarkdown):
 class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     """REPL para API: skills y herramientas permanecen bajo control del servidor."""
 
-    def __init__(self, api, agente_solicitado=None, workspace_id=None, skills_solicitadas=None):
+    def __init__(self, api, agente_solicitado=None, workspace_id=None, skills_solicitadas=None, simple=False):
         self.api = api
         self.agente_solicitado = agente_solicitado
         self.workspace_id = workspace_id
         self.skills_solicitadas = skills_solicitadas
+        self.simple = _modo_simple(simple)
         self.agentes = []
         self.agente = None
         self.datos_agente = {}
@@ -171,7 +187,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
 
     def _leer_entrada(self):
         if not _es_terminal():
-            return Prompt.ask("\n[bold green]>[/bold green]")
+            return Prompt.ask("\n> ")
         if self._sesion_entrada is None:
             self._sesion_entrada = PromptSession(
                 history=HistorialSeguro(str(_ruta_historial())),
@@ -181,12 +197,16 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
                 multiline=True,
                 color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
             )
+            if not self.simple and "NO_COLOR" not in os.environ:
+                _enmarcar_sesion(self._sesion_entrada)
+        if self.simple and "NO_COLOR" not in os.environ:
+            console.print(_recuadro_simulado(simple=True, ancho=console.width))
         return self._sesion_entrada.prompt("> ", bottom_toolbar=self._barra_estado)
 
     def _barra_estado(self):
         skills = ", ".join(self._skills_activas()) or "ninguna"
         total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
-        tokens = str(total) if type(total) is int else "—"
+        tokens = str(total) if type(total) is int else "-"
         return (
             f" Agente: {self.agente or 'ninguno'} | Skills: {skills}"
             f" | Workspace: {self.workspace_id or 'ninguno'}"
@@ -347,11 +367,15 @@ def main(argv=None):
     )
     parser.add_argument("--agent", help="ID de agente; si se omite, se elige al iniciar.")
     parser.add_argument("--workspace", help="ID de workspace permitido.")
+    parser.add_argument("--simple", action="store_true", help="Usa bordes ASCII y entrada sin recuadro dinámico.")
     parser.add_argument(
         "--skill", action="append", dest="skills",
         help="Skill habilitada para esta sesión; puede repetirse hasta dos veces.",
     )
     args = parser.parse_args(argv)
+    _preparar_salida()
+    if isinstance(console, ConsolaCLI):
+        console.simple = _modo_simple(args.simple)
     try:
         servidor_default = os.environ.get("SERVIDOR_URL") or URL_PREDETERMINADA
         servidor = args.server
@@ -364,7 +388,7 @@ def main(argv=None):
             while True:
                 try:
                     with ClienteAPI(servidor, clave) as api:
-                        ChatCLI(api, args.agent, args.workspace, args.skills).ejecutar()
+                        ChatCLI(api, args.agent, args.workspace, args.skills, simple=args.simple).ejecutar()
                     return 0
                 except ErrorAutenticacion as error:
                     _error_ui(str(error))

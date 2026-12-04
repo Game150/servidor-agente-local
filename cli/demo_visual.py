@@ -1,20 +1,24 @@
 """Muestra los elementos del chat sin conectarse a un servidor."""
 
+import argparse
+import os
 import sys
 from pathlib import Path
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from rich import box
-from rich.panel import Panel
 from rich.text import Text
 
 from cli import aplicacion
+from cli.entrada import _modo_simple, _preparar_salida, _recuadro_simulado
 
 
-def mostrar_demo():
-    cli = aplicacion.ChatCLI(None)
+def mostrar_demo(simple=False):
+    _preparar_salida()
+    simple = _modo_simple(simple)
+    aplicacion.console.simple = simple
+    cli = aplicacion.ChatCLI(None, simple=simple)
     cli.agente = "Asistente"
     cli.datos_agente = {"skills": ["web"]}
     cli.workspace_id = "proyecto"
@@ -47,11 +51,13 @@ def mostrar_demo():
         },
     })
     aplicacion.console.print(Text(cli._barra_estado(), style="reverse"))
-    aplicacion.console.print(Panel(
-        Text("Escribe tu mensaje aquí…"), title="Entrada simulada", box=box.ROUNDED,
-        width=min(aplicacion.console.width, 100),
-    ))
+    if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
+        aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
+    else:
+        aplicacion.console.print(_recuadro_simulado(simple, aplicacion.console.width, demo=True))
 
 
 if __name__ == "__main__":
-    mostrar_demo()
+    parser = argparse.ArgumentParser(description="Demo visual del chat sin servidor.")
+    parser.add_argument("--simple", action="store_true", help="Usa bordes ASCII.")
+    mostrar_demo(parser.parse_args().simple)

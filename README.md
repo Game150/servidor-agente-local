@@ -201,6 +201,13 @@ En Linux puedes ejecutar:
 bash ./chat-cli.sh
 ```
 
+Para ver una conversación de ejemplo sin iniciar el servidor, ejecuta
+`python cli/demo_visual.py`. En terminales UTF-8 interactivas la entrada usa un
+recuadro que crece con el texto. `--simple` o `CLI_SIMPLE=1` usa bordes ASCII y
+una entrada sin recuadro dinámico; también se activa si la salida no es UTF-8.
+Con `NO_COLOR` o sin TTY se usa una presentación simple sin recuadro dinámico.
+La demo también acepta `--simple`.
+
 Dentro del CLI, escribe la URL del servidor o acepta la dirección local
 propuesta; después elige un agente de la lista. Si el servidor pide autenticación,
 el CLI solicita la API key sin mostrarla ni guardarla. El primer mensaje puede
