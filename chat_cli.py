@@ -24,6 +24,37 @@ URL_PREDETERMINADA = "http://127.0.0.1:8000"
 console = Console(no_color=bool(os.environ.get("NO_COLOR")))
 
 
+@dataclass(frozen=True)
+class Comando:
+    nombre: str
+    alias: tuple[str, ...]
+    descripcion: str
+    argumentos: str
+    manejador: str
+
+
+COMANDOS = (
+    Comando("/help", ("/ayuda",), "Muestra esta ayuda.", "", "_cmd_help"),
+    Comando("/exit", ("/salir", "/quit"), "Cierra el CLI con confirmación.", "", "_cmd_exit"),
+    Comando("/new", ("/nuevo", "/clear"), "Inicia otra conversación.", "", "_cmd_new"),
+    Comando("/discard", ("/descartar",), "Descarta el turno pendiente.", "", "_cmd_discard"),
+    Comando("/retry", ("/reintentar",), "Reintenta el turno pendiente.", "", "_cmd_retry"),
+    Comando("/agent", ("/agente",), "Elige un agente.", "[ID]", "_cmd_agent"),
+    Comando("/paste", ("/pegar",), "Escribe un mensaje multilínea.", "", "_cmd_paste"),
+    Comando("/skills", ("/habilidades",), "Alterna skills o usa off/reset.", "[ID|off|reset]", "_cmd_skills"),
+    Comando("/workspace", ("/espacio",), "Elige un workspace.", "[ID]", "_cmd_workspace"),
+    Comando("/compact", ("/compactar",), "Configura la compactación.", "activar|desactivar", "_cmd_compact"),
+    Comando("/status", ("/estado",), "Muestra el estado del chat.", "", "_cmd_status"),
+    Comando("/session", ("/sesion",), "Gestiona sesiones guardadas.", "crear|listar|abrir ID|eliminar ID", "_cmd_session"),
+    Comando("/plan", (), "Muestra el plan de la sesión.", "", "_cmd_plan"),
+    Comando("/aprobar", ("/approve",), "Aprueba el cambio mostrado.", "", "_cmd_aprobar"),
+    Comando("/rechazar", ("/reject",), "Rechaza el cambio mostrado.", "", "_cmd_rechazar"),
+)
+COMANDOS_POR_ALIAS = {
+    nombre: comando for comando in COMANDOS for nombre in (comando.nombre, *comando.alias)
+}
+
+
 class ErrorCLI(Exception):
     """Error legible del cliente CLI o de su contrato con la API."""
 
@@ -701,104 +732,106 @@ class ChatCLI:
             console.print("Usa /sesion crear, listar, abrir ID o eliminar ID.")
 
     def _comando(self, entrada):
-        comando, _, argumento = entrada.partition(" ")
+        nombre, _, argumento = entrada.partition(" ")
         argumento = argumento.strip()
-        alias = {
-            "/quit": "/exit", "/clear": "/new",
-            "/ayuda": "/help", "/salir": "/exit", "/nuevo": "/new",
-            "/descartar": "/discard", "/reintentar": "/retry", "/agente": "/agent",
-            "/pegar": "/paste", "/habilidades": "/skills", "/espacio": "/workspace",
-            "/compactar": "/compact", "/estado": "/status",
-            "/sesion": "/session", "/plan": "/plan",
-        }
-        comando = alias.get(comando, comando)
+        comando = COMANDOS_POR_ALIAS.get(nombre)
+        if comando is None:
+            sugerencias = difflib.get_close_matches(nombre, COMANDOS_POR_ALIAS, n=1, cutoff=0.6)
+            mensaje = "Comando desconocido. Usa /help."
+            if sugerencias:
+                mensaje += f" ¿Quisiste decir {sugerencias[0]}?"
+            console.print(f"[red]{escape(mensaje)}[/red]")
+            return True
         try:
-            if comando == "/help":
-                self._ayuda()
-            elif comando == "/exit":
-                if self.mensajes and self.sesion_id is None and not self._confirmar(
-                    "¿Salir? Se perderá el historial y cualquier turno pendiente."
-                ):
-                    return True
-                return False
-            elif comando == "/new":
-                if (self.mensajes or self.sesion_id) and not self._confirmar("¿Iniciar una conversación nueva?"):
-                    return True
-                self.mensajes = []
-                self.pendiente = False
-                self.sesion_id = None
-                self.estado_sesion = None
-                self.plan = []
-                self.cantidad_mensajes_sesion = 0
-                self.aprobacion_id = None
-                self.ultimo_uso = None
-                self.ultima_duracion = None
-                console.print("Conversación nueva.")
-            elif comando == "/discard":
-                if not self.pendiente:
-                    console.print("No hay un turno pendiente para descartar.")
-                elif self._confirmar("¿Descartar el mensaje pendiente? Las skills ya ejecutadas no se deshacen."):
-                    self.mensajes.pop()
-                    self.pendiente = False
-                    console.print("Turno descartado; se conservó el historial anterior.")
-            elif comando == "/retry":
-                if argumento or not self.pendiente:
-                    console.print("No hay un turno pendiente para reintentar.")
-                elif self._confirmar(
-                    "Se usarán las opciones actuales y la API podría repetir skills. ¿Reintentar?"
-                ):
-                    self._enviar_turno()
-            elif comando == "/agent":
-                if self.sesion_id:
-                    console.print("Usa /nuevo para salir de la sesión antes de cambiar de agente.")
-                    return True
-                if self.pendiente:
-                    console.print("Resuelve el turno pendiente con /retry o /discard antes de cambiar de agente.")
-                else:
-                    self._cambiar_agente(argumento or None)
-            elif comando == "/paste":
-                if argumento:
-                    console.print("Usa /paste sin argumentos.")
-                else:
-                    self._pegar_mensaje()
-            elif comando == "/skills":
-                if self.sesion_id:
-                    console.print("Usa /nuevo antes de cambiar las skills de una sesión.")
-                    return True
-                self._comando_skills(argumento)
-            elif comando == "/workspace":
-                if self.sesion_id:
-                    console.print("Usa /nuevo antes de cambiar el workspace de una sesión.")
-                    return True
-                self._comando_workspace(argumento)
-            elif comando == "/compact":
-                if self.sesion_id:
-                    console.print("La compactación no está disponible en sesiones guardadas.")
-                    return True
-                self._comando_compactar(argumento)
-            elif comando == "/status":
-                self._mostrar_estado()
-            elif comando == "/session":
-                self._comando_sesion(argumento)
-            elif comando == "/plan":
-                self._mostrar_plan()
-            elif comando == "/aprobar":
-                self._decidir_cambio(True)
-            elif comando == "/rechazar":
-                self._decidir_cambio(False)
-            else:
-                comandos = (
-                    "/help", "/exit", "/new", "/discard", "/retry", "/paste", "/agent", "/skills",
-                    "/workspace", "/compact", "/status",
-                )
-                sugerencias = difflib.get_close_matches(comando, comandos, n=1, cutoff=0.6)
-                mensaje = "Comando desconocido. Usa /help."
-                if sugerencias:
-                    mensaje += f" ¿Quisiste decir {sugerencias[0]}?"
-                console.print(f"[red]{escape(mensaje)}[/red]")
+            return getattr(self, comando.manejador)(argumento) is not False
         except (ErrorCLI, httpx.HTTPError) as error:
             console.print(f"[bold red]{escape(str(error))}[/bold red]")
         return True
+
+    def _cmd_help(self, argumento):
+        self._ayuda()
+
+    def _cmd_exit(self, argumento):
+        if self.mensajes and self.sesion_id is None and not self._confirmar(
+            "¿Salir? Se perderá el historial y cualquier turno pendiente."
+        ):
+            return True
+        return False
+
+    def _cmd_new(self, argumento):
+        if (self.mensajes or self.sesion_id) and not self._confirmar("¿Iniciar una conversación nueva?"):
+            return
+        self.mensajes = []
+        self.pendiente = False
+        self.sesion_id = None
+        self.estado_sesion = None
+        self.plan = []
+        self.cantidad_mensajes_sesion = 0
+        self.aprobacion_id = None
+        self.ultimo_uso = None
+        self.ultima_duracion = None
+        console.print("Conversación nueva.")
+
+    def _cmd_discard(self, argumento):
+        if not self.pendiente:
+            console.print("No hay un turno pendiente para descartar.")
+        elif self._confirmar("¿Descartar el mensaje pendiente? Las skills ya ejecutadas no se deshacen."):
+            self.mensajes.pop()
+            self.pendiente = False
+            console.print("Turno descartado; se conservó el historial anterior.")
+
+    def _cmd_retry(self, argumento):
+        if argumento or not self.pendiente:
+            console.print("No hay un turno pendiente para reintentar.")
+        elif self._confirmar("Se usarán las opciones actuales y la API podría repetir skills. ¿Reintentar?"):
+            self._enviar_turno()
+
+    def _cmd_agent(self, argumento):
+        if self.sesion_id:
+            console.print("Usa /nuevo para salir de la sesión antes de cambiar de agente.")
+        elif self.pendiente:
+            console.print("Resuelve el turno pendiente con /retry o /discard antes de cambiar de agente.")
+        else:
+            self._cambiar_agente(argumento or None)
+
+    def _cmd_paste(self, argumento):
+        if argumento:
+            console.print("Usa /paste sin argumentos.")
+        else:
+            self._pegar_mensaje()
+
+    def _cmd_skills(self, argumento):
+        if self.sesion_id:
+            console.print("Usa /nuevo antes de cambiar las skills de una sesión.")
+        else:
+            self._comando_skills(argumento)
+
+    def _cmd_workspace(self, argumento):
+        if self.sesion_id:
+            console.print("Usa /nuevo antes de cambiar el workspace de una sesión.")
+        else:
+            self._comando_workspace(argumento)
+
+    def _cmd_compact(self, argumento):
+        if self.sesion_id:
+            console.print("La compactación no está disponible en sesiones guardadas.")
+        else:
+            self._comando_compactar(argumento)
+
+    def _cmd_status(self, argumento):
+        self._mostrar_estado()
+
+    def _cmd_session(self, argumento):
+        self._comando_sesion(argumento)
+
+    def _cmd_plan(self, argumento):
+        self._mostrar_plan()
+
+    def _cmd_aprobar(self, argumento):
+        self._decidir_cambio(True)
+
+    def _cmd_rechazar(self, argumento):
+        self._decidir_cambio(False)
 
     def _cambiar_agente(self, solicitado):
         anterior = self.agente
@@ -928,25 +961,13 @@ class ChatCLI:
 
     @staticmethod
     def _ayuda():
+        console.print("[bold]Comandos[/bold]")
+        for comando in COMANDOS:
+            nombres = ", ".join((comando.nombre, *comando.alias))
+            console.print(f"{nombres} {comando.argumentos}  {comando.descripcion}")
         console.print(
-            "[bold]Comandos[/bold]\n"
-            "/agente [ID]      Elige agente; cambiarlo borra el historial con confirmación.\n"
-            "/habilidades [ID] Elige o alterna skills; off desactiva y reset usa el agente.\n"
-            "/espacio [ID]     Elige un workspace permitido.\n"
-            "/compactar activar|desactivar  Cambia la compactación explícita.\n"
-            "/estado           Muestra el estado del chat.\n"
-            "/sesion crear|listar|abrir ID|eliminar ID  Gestiona sesiones persistentes.\n"
-            "/plan             Muestra el plan de la sesión.\n"
-            "/aprobar          Confirma y aplica el cambio mostrado.\n"
-            "/rechazar         Rechaza el cambio mostrado.\n"
-            "/pegar            Escribe varias líneas; /fin envía y /cancelar descarta.\n"
-            "/reintentar       Reintenta el turno pendiente tras confirmación.\n"
-            "/descartar        Descarta solo el turno pendiente tras confirmación.\n"
-            "/nuevo            Inicia otra conversación tras confirmar; no elimina sesiones guardadas.\n"
-            "/salir            Cierra el CLI tras confirmar si hay historial.\n\n"
-            "Los comandos en inglés siguen disponibles; en los menús Enter cancela.\n"
-            "Las skills y sus herramientas se ejecutan en el servidor. El CLI no "
-            "ejecuta comandos locales; el primer mensaje puede cargar el motor."
+            "Enter cancela los menús. /fin envía y /cancelar descarta en /pegar.\n"
+            "Las skills se ejecutan en el servidor; el CLI no ejecuta comandos locales."
         )
 
 
