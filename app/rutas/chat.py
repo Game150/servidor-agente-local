@@ -86,11 +86,12 @@ async def completar_chat(solicitud):
 
     try:
         resultado = await chat.completar_chat(
-            identificador, mensajes, stream, max_tokens, herramientas, opciones_stream,
-            {clave: cuerpo[clave] for clave in PARAMETROS_CLIENTE if clave in cuerpo},
-            skills,
-            compactar,
-            workspace_id,
+            chat.SolicitudChat(
+                identificador=identificador, mensajes=mensajes, stream=stream,
+                max_tokens=max_tokens, herramientas=herramientas, opciones_stream=opciones_stream,
+                parametros_cliente={clave: cuerpo[clave] for clave in PARAMETROS_CLIENTE if clave in cuerpo},
+                skills_solicitadas=skills, compactar_contexto=compactar, workspace_id=workspace_id,
+            ),
         )
     except chat.ErrorChat as fallo:
         # El servicio ya arma el estado y el cuerpo de error en formato OpenAI.

@@ -1,5 +1,6 @@
 """Servicio de chat: valida el agente, coordina el motor y procesa sus respuestas."""
 import json
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncGenerator, Awaitable, Callable
 
@@ -14,6 +15,7 @@ from app.servicios.metricas_chat import MetricasChat
 from app.servicios.motor_chat import ErrorMotor, motor
 from app.servicios.prompts import aplicar_prompt_sistema
 from app.servicios.compactacion import ErrorCompactacion, ResultadoCompactacion
+from app.servicios.configuracion_chat import Agente, ConfiguracionChat
 from app.servicios import compactacion
 from app.servicios.validacion_openai import validar_herramientas
 
@@ -54,208 +56,157 @@ class FlujoChat:
     estado: int
 
 
-async def completar_chat(
-    identificador: str, mensajes: list[dict], stream: bool,
-    max_tokens: int | None = None, herramientas: list[dict] | None = None,
-    opciones_stream: dict[str, bool] | None = None,
-    parametros_cliente: dict | None = None,
-    skills_solicitadas: list[str] | None = None,
-    compactar_contexto: bool = False,
-    workspace_id: str | None = None,
-    registrar_herramienta: Callable[[dict], Awaitable[None]] | None = None,
-):
-    """Genera una conversación y ejecuta solo las herramientas de skills habilitadas.
+@dataclass
+class SolicitudChat:
+    identificador: str
+    mensajes: list[dict]
+    stream: bool
+    max_tokens: int | None = None
+    herramientas: list[dict] | None = None
+    opciones_stream: dict[str, bool] | None = None
+    parametros_cliente: dict | None = None
+    skills_solicitadas: list[str] | None = None
+    compactar_contexto: bool = False
+    workspace_id: str | None = None
+    registrar_herramienta: Callable[[dict], Awaitable[None]] | None = None
 
-    El historial de entrada no se muta. Las herramientas del cliente siguen
-    devolviéndose para que el cliente pueda ejecutarlas; las tools internas de
-    skills se resuelven aquí con un límite de seis rondas.
-    """
+
+@dataclass
+class _ChatPreparado:
+    solicitud: SolicitudChat
+    catalogo: ConfiguracionChat
+    agente: Agente
+    skills: list[str]
+    nombres_skill: set[str]
+    historial: list[dict]
+    payload: dict
+
+
+@dataclass
+class _FlujoPendiente:
+    eventos: AsyncGenerator[bytes, None]
+    estado: int
+    directo: bool
+
+
+def _preparar(solicitud: SolicitudChat) -> _ChatPreparado:
     try:
         catalogo = cargar_catalogo()
     except ErrorCatalogo as fallo:
         raise _error(503, "No se pudo cargar la configuración de chat.") from fallo
-    agente = buscar_agente(catalogo, identificador)
+    agente = buscar_agente(catalogo, solicitud.identificador)
     if agente is None:
         raise _error(404, "No existe el agente.")
-
-    try:
-        skills_activas = (
-            list(agente.skills) if skills_solicitadas is None else skills_solicitadas
-        )
-        instrucciones_skill, herramientas_skill = servicio_skills.preparar(skills_activas)
-    except servicio_skills.ErrorSkill as fallo:
-        raise _error(fallo.estado, str(fallo)) from fallo
+    skills, instrucciones, herramientas_skill = _preparar_skills(solicitud, agente)
     nombres_skill = {item["function"]["name"] for item in herramientas_skill}
-    if any(nombre.startswith("archivos_") for nombre in nombres_skill):
-        if not config_general.API_KEY:
-            raise _error(403, "Configure API_KEY para usar las herramientas de archivos.")
-        if workspace_id is None:
-            raise _error(400, "workspace_id es obligatorio para las herramientas de archivos.")
-        try:
-            workspace = servicio_skills.resolver_workspace(workspace_id)
-        except servicio_skills.ErrorSkill as fallo:
-            raise _error(fallo.estado, str(fallo)) from fallo
-        instrucciones_skill += (
-            f"\n\nWorkspace activo: {workspace.nombre} (id: {workspace.id}). "
-            "Usa rutas relativas al workspace; no intentes usar rutas absolutas."
-        )
-
-    historial = aplicar_prompt_sistema(mensajes, {
-        "perfil_prompt": agente.perfil_prompt,
-        "system_prompt": agente.system_prompt,
-    })
-    if instrucciones_skill:
-        if historial and historial[0].get("role") == "system" and isinstance(
-            historial[0].get("content"), str,
-        ):
-            historial[0]["content"] += "\n\n" + instrucciones_skill
-        else:
-            historial.insert(0, {"role": "system", "content": instrucciones_skill})
-
-    herramientas_cliente = herramientas if herramientas is not None else []
-    problema_herramientas = validar_herramientas(herramientas_cliente)
-    if problema_herramientas:
-        raise _error(400, problema_herramientas)
-    nombres_cliente = {
-        herramienta["function"]["name"] for herramienta in herramientas_cliente
-    }
+    historial = _preparar_historial(solicitud, agente, instrucciones)
+    herramientas_cliente = solicitud.herramientas if solicitud.herramientas is not None else []
+    problema = validar_herramientas(herramientas_cliente)
+    if problema:
+        raise _error(400, problema)
+    nombres_cliente = {herramienta["function"]["name"] for herramienta in herramientas_cliente}
     if nombres_cliente.intersection(nombres_skill):
         raise _error(400, "tools contiene nombres reservados por las skills activas.")
-
     if agente.perfil_prompt == "desarrollo" and not herramientas_cliente and not herramientas_skill:
         historial[0]["content"] += (
             "\n\nEn esta solicitud no hay herramientas disponibles. No tienes acceso a archivos, "
             "directorios, comandos ni búsqueda web; no afirmes haberlos consultado o ejecutado."
         )
+    payload = _preparar_payload(solicitud, agente, historial, herramientas_cliente, herramientas_skill)
+    return _ChatPreparado(solicitud, catalogo, agente, skills, nombres_skill, historial, payload)
 
+
+def _preparar_skills(solicitud: SolicitudChat, agente: Agente):
+    try:
+        skills_activas = (
+            list(agente.skills) if solicitud.skills_solicitadas is None else solicitud.skills_solicitadas
+        )
+        instrucciones, herramientas = servicio_skills.preparar(skills_activas)
+    except servicio_skills.ErrorSkill as fallo:
+        raise _error(fallo.estado, str(fallo)) from fallo
+    if any(item["function"]["name"].startswith("archivos_") for item in herramientas):
+        if not config_general.API_KEY:
+            raise _error(403, "Configure API_KEY para usar las herramientas de archivos.")
+        if solicitud.workspace_id is None:
+            raise _error(400, "workspace_id es obligatorio para las herramientas de archivos.")
+        try:
+            workspace = servicio_skills.resolver_workspace(solicitud.workspace_id)
+        except servicio_skills.ErrorSkill as fallo:
+            raise _error(fallo.estado, str(fallo)) from fallo
+        instrucciones += (
+            f"\n\nWorkspace activo: {workspace.nombre} (id: {workspace.id}). "
+            "Usa rutas relativas al workspace; no intentes usar rutas absolutas."
+        )
+    return skills_activas, instrucciones, herramientas
+
+
+def _preparar_historial(solicitud: SolicitudChat, agente: Agente, instrucciones: str):
+    historial = aplicar_prompt_sistema(solicitud.mensajes, {
+        "perfil_prompt": agente.perfil_prompt,
+        "system_prompt": agente.system_prompt,
+    })
+    if instrucciones:
+        if historial and historial[0].get("role") == "system" and isinstance(
+            historial[0].get("content"), str,
+        ):
+            historial[0]["content"] += "\n\n" + instrucciones
+        else:
+            historial.insert(0, {"role": "system", "content": instrucciones})
+    return historial
+
+
+def _preparar_payload(solicitud, agente, historial, herramientas_cliente, herramientas_skill):
     payload = {
-        **agente.parametros, "model": "local", "messages": historial, "stream": stream,
+        **agente.parametros, "model": "local", "messages": historial, "stream": solicitud.stream,
     }
     if not agente.forzar_parametros:
-        payload.update(parametros_cliente or {})
-    if max_tokens is not None:
+        payload.update(solicitud.parametros_cliente or {})
+    if solicitud.max_tokens is not None:
         limite_agente = agente.parametros.get("max_tokens")
-        payload["max_tokens"] = min(max_tokens, limite_agente) if limite_agente is not None else max_tokens
+        payload["max_tokens"] = (
+            min(solicitud.max_tokens, limite_agente) if limite_agente is not None else solicitud.max_tokens
+        )
     if herramientas_cliente or herramientas_skill:
         payload["tools"] = [*herramientas_cliente, *herramientas_skill]
-    if stream:
+    if solicitud.stream:
         payload["stream_options"] = (
-            opciones_stream if opciones_stream is not None else {"include_usage": True}
+            solicitud.opciones_stream if solicitud.opciones_stream is not None else {"include_usage": True}
         )
     if herramientas_skill and payload.get("n", 1) != 1:
         raise _error(400, "Las skills requieren n=1.")
-    if compactar_contexto and payload.get("n", 1) != 1:
+    if solicitud.compactar_contexto and payload.get("n", 1) != 1:
         raise _error(400, "La compactación requiere n=1.")
+    return payload
 
-    reservada = False
-    respuesta = None
-    transferida = False
-    metricas = MetricasChat()
-    compactado = None
+
+@asynccontextmanager
+async def _reservar_motor(catalogo, agente):
+    await motor.reservar(catalogo, agente)
     try:
-        await motor.reservar(catalogo, agente)
-        reservada = True
-        if compactar_contexto:
-            try:
-                compactado = await compactacion.compactar(
-                    catalogo, agente, payload, config_general.COMPACTACION_UMBRAL,
-                )
-            except ErrorCompactacion as fallo:
-                raise _error(fallo.estado, str(fallo)) from fallo
-            if compactado is not None:
-                payload["messages"] = compactado.mensajes
-                mensajes_cliente = compactado.mensajes
-                if historial and historial[0].get("role") == "system":
-                    if len(historial) > len(mensajes):
-                        mensajes_cliente = mensajes_cliente[1:]
-                    else:
-                        mensajes_cliente = [dict(mensajes[0]), *mensajes_cliente[1:]]
-                compactado_cliente = ResultadoCompactacion(
-                    mensajes_cliente, compactado.tokens_antes,
-                    compactado.tokens_despues, compactado.contexto,
-                )
-        if herramientas_skill:
-            incluir_uso = payload.get("stream_options", {}).get("include_usage", True)
-            payload["stream"] = False
-            payload.pop("stream_options", None)
-            estado, datos = await _completar_con_herramientas(
-                catalogo, payload, nombres_skill, skills_activas,
-                agente.id, metricas, workspace_id, registrar_herramienta,
-            )
-            if compactado is not None:
-                datos["contexto_compactado"] = _datos_compactacion(compactado_cliente)
-            if stream:
-                async def eventos_skill():
-                    if compactado is not None:
-                        yield _evento_compactacion(compactado_cliente)
-                    async for evento in _eventos_sinteticos(datos, incluir_uso):
-                        yield evento
+        yield
+    finally:
+        await motor.liberar()
 
-                eventos = eventos_skill()
 
-                async def finalizar_skill():
-                    try:
-                        metricas.registrar(agente.id)
-                    finally:
-                        await motor.liberar()
-
-                transferida = True
-                return FlujoChat(eventos, finalizar_skill, estado)
-            metricas.registrar(agente.id)
-            return estado, datos
-
-        respuesta = await motor.enviar(catalogo, payload)
-        if respuesta.status_code >= 400:
-            contenido = await respuesta.aread()
-            raise _error_de_llama(respuesta.status_code, contenido)
-
-        if stream:
-            if "text/event-stream" not in respuesta.headers.get("content-type", "").lower():
-                logger.error("llama-server no devolvió un flujo SSE.")
-                raise _error(502, "llama-server no devolvió un flujo SSE.")
-
-            async def eventos():
-                """Reenvía los bytes SSE sin alterar su formato."""
-                try:
-                    if compactado is not None:
-                        yield _evento_compactacion(compactado_cliente)
-                    async for fragmento in respuesta.aiter_bytes():
-                        metricas.observar(fragmento)
-                        yield fragmento
-                except httpx.TimeoutException:
-                    logger.error("llama-server no envió datos dentro del tiempo de inactividad.")
-                    yield evento_sse_error(504, "llama-server excedió el tiempo de espera.")
-                    yield b"data: [DONE]\n\n"
-                except httpx.HTTPError as fallo:
-                    logger.error("Se interrumpió el flujo de llama-server: %s", fallo)
-                    yield evento_sse_error(503, "Se interrumpió la conexión con llama-server.")
-                    yield b"data: [DONE]\n\n"
-
-            async def finalizar():
-                """Cierra la conexión, registra las métricas y libera la reserva."""
-                try:
-                    metricas.terminar()
-                    metricas.registrar(agente.id)
-                    await respuesta.aclose()
-                finally:
-                    await motor.liberar()
-
-            transferida = True
-            return FlujoChat(eventos(), finalizar, respuesta.status_code)
-
-        contenido = await respuesta.aread()
-        try:
-            datos = json.loads(contenido)
-        except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
-            logger.error("llama-server devolvió una respuesta JSON inválida.")
-            raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
-        if not isinstance(datos, dict):
-            raise _error(502, "llama-server devolvió una respuesta JSON inválida.")
-        metricas.actualizar(datos)
-        if compactado is not None:
-            datos["contexto_compactado"] = _datos_compactacion(compactado_cliente)
-        metricas.registrar(agente.id)
-        return respuesta.status_code, datos
+async def completar_chat(solicitud: SolicitudChat | str, *args, **kwargs):
+    """Genera una conversación; acepta también la firma anterior por compatibilidad."""
+    if not isinstance(solicitud, SolicitudChat):
+        solicitud = SolicitudChat(solicitud, *args, **kwargs)
+    elif args or kwargs:
+        raise TypeError("SolicitudChat no admite argumentos adicionales.")
+    preparado = _preparar(solicitud)
+    metricas = MetricasChat()
+    try:
+        async with AsyncExitStack() as recursos:
+            await recursos.enter_async_context(_reservar_motor(preparado.catalogo, preparado.agente))
+            compactado = await _compactar(preparado)
+            if preparado.nombres_skill:
+                resultado = await _responder_con_skills(preparado, compactado, metricas)
+            else:
+                resultado = await _responder_directo(preparado, compactado, metricas, recursos)
+            if isinstance(resultado, _FlujoPendiente):
+                return _transferir_flujo(resultado, recursos.pop_all(), metricas, preparado.agente.id)
+            return resultado
     except ErrorMotor as fallo:
         logger.error("No se pudo preparar llama-server: %s", fallo)
         raise _error(fallo.estado, str(fallo)) from fallo
@@ -265,13 +216,114 @@ async def completar_chat(
     except httpx.RequestError as fallo:
         logger.error("Error de comunicación con llama-server: %s", fallo)
         raise _error(503, "No se pudo comunicar con llama-server.") from fallo
-    finally:
-        if not transferida and reservada:
-            try:
-                if respuesta is not None:
-                    await respuesta.aclose()
-            finally:
-                await motor.liberar()
+
+
+def _transferir_flujo(flujo, recursos, metricas, agente_id):
+    async def finalizar():
+        try:
+            if flujo.directo:
+                metricas.terminar()
+            metricas.registrar(agente_id)
+        finally:
+            await recursos.aclose()
+
+    return FlujoChat(flujo.eventos, finalizar, flujo.estado)
+
+
+async def _compactar(preparado: _ChatPreparado):
+    if not preparado.solicitud.compactar_contexto:
+        return None
+    try:
+        resultado = await compactacion.compactar(
+            preparado.catalogo, preparado.agente, preparado.payload, config_general.COMPACTACION_UMBRAL,
+        )
+    except ErrorCompactacion as fallo:
+        raise _error(fallo.estado, str(fallo)) from fallo
+    if resultado is None:
+        return None
+    preparado.payload["messages"] = resultado.mensajes
+    return _compactado_cliente(preparado, resultado)
+
+
+def _compactado_cliente(preparado: _ChatPreparado, resultado: ResultadoCompactacion):
+    mensajes = resultado.mensajes
+    if preparado.historial and preparado.historial[0].get("role") == "system":
+        if len(preparado.historial) > len(preparado.solicitud.mensajes):
+            mensajes = mensajes[1:]
+        else:
+            mensajes = [dict(preparado.solicitud.mensajes[0]), *mensajes[1:]]
+    return ResultadoCompactacion(
+        mensajes, resultado.tokens_antes, resultado.tokens_despues, resultado.contexto,
+    )
+
+
+async def _responder_con_skills(preparado, compactado, metricas):
+    payload = preparado.payload
+    incluir_uso = payload.get("stream_options", {}).get("include_usage", True)
+    payload["stream"] = False
+    payload.pop("stream_options", None)
+    estado, datos = await _completar_con_herramientas(
+        preparado.catalogo, payload, preparado.nombres_skill, preparado.skills,
+        preparado.agente.id, metricas, preparado.solicitud.workspace_id,
+        preparado.solicitud.registrar_herramienta,
+    )
+    if compactado is not None:
+        datos["contexto_compactado"] = _datos_compactacion(compactado)
+    if preparado.solicitud.stream:
+        return _FlujoPendiente(_eventos_skill(datos, incluir_uso, compactado), estado, False)
+    metricas.registrar(preparado.agente.id)
+    return estado, datos
+
+
+async def _eventos_skill(datos, incluir_uso, compactado):
+    if compactado is not None:
+        yield _evento_compactacion(compactado)
+    async for evento in _eventos_sinteticos(datos, incluir_uso):
+        yield evento
+
+
+async def _responder_directo(preparado, compactado, metricas, recursos):
+    respuesta = await motor.enviar(preparado.catalogo, preparado.payload)
+    recursos.push_async_callback(respuesta.aclose)
+    if respuesta.status_code >= 400:
+        raise _error_de_llama(respuesta.status_code, await respuesta.aread())
+    if preparado.solicitud.stream:
+        if "text/event-stream" not in respuesta.headers.get("content-type", "").lower():
+            logger.error("llama-server no devolvió un flujo SSE.")
+            raise _error(502, "llama-server no devolvió un flujo SSE.")
+        return _FlujoPendiente(
+            _eventos_directos(respuesta, compactado, metricas), respuesta.status_code, True,
+        )
+    contenido = await respuesta.aread()
+    try:
+        datos = json.loads(contenido)
+    except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
+        logger.error("llama-server devolvió una respuesta JSON inválida.")
+        raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
+    if not isinstance(datos, dict):
+        raise _error(502, "llama-server devolvió una respuesta JSON inválida.")
+    metricas.actualizar(datos)
+    if compactado is not None:
+        datos["contexto_compactado"] = _datos_compactacion(compactado)
+    metricas.registrar(preparado.agente.id)
+    return respuesta.status_code, datos
+
+
+async def _eventos_directos(respuesta, compactado, metricas):
+    try:
+        if compactado is not None:
+            yield _evento_compactacion(compactado)
+        async for fragmento in respuesta.aiter_bytes():
+            metricas.observar(fragmento)
+            yield fragmento
+    except httpx.TimeoutException:
+        logger.error("llama-server no envió datos dentro del tiempo de inactividad.")
+        yield evento_sse_error(504, "llama-server excedió el tiempo de espera.")
+        yield b"data: [DONE]\n\n"
+    except httpx.HTTPError as fallo:
+        logger.error("Se interrumpió el flujo de llama-server: %s", fallo)
+        yield evento_sse_error(503, "Se interrumpió la conexión con llama-server.")
+        yield b"data: [DONE]\n\n"
 
 
 async def _completar_con_herramientas(
@@ -280,37 +332,14 @@ async def _completar_con_herramientas(
 ):
     """Ejecuta rondas acotadas de herramientas locales antes de devolver el chat."""
     for ronda in range(MAX_RONDAS):
-        respuesta = await motor.enviar(configuracion, payload)
-        estado = respuesta.status_code
-        try:
-            contenido = await respuesta.aread()
-            if estado >= 400:
-                raise _error_de_llama(estado, contenido)
-            datos = json.loads(contenido)
-        except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
-            raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
-        finally:
-            await respuesta.aclose()
-        if not isinstance(datos, dict) or not isinstance(datos.get("choices"), list) or not datos["choices"]:
-            raise _error(502, "llama-server devolvió una respuesta de chat inválida.")
+        estado, datos = await _leer_ronda(configuracion, payload)
         eleccion = datos["choices"][0]
         mensaje = eleccion.get("message", {})
         llamadas = mensaje.get("tool_calls", []) if isinstance(mensaje, dict) else []
         if eleccion.get("finish_reason") != "tool_calls" or not llamadas:
             metricas.actualizar(datos)
             return estado, datos
-        if not all(
-            isinstance(llamada, dict)
-            and isinstance(llamada.get("id"), str) and llamada["id"]
-            and isinstance(llamada.get("function"), dict)
-            and isinstance(llamada["function"].get("name"), str)
-            for llamada in llamadas
-        ):
-            raise _error(502, "El agente generó llamadas de herramientas inválidas.")
-        internas = [llamada["function"]["name"] in permitidas for llamada in llamadas]
-        if any(internas) and not all(internas):
-            raise _error(502, "El agente mezcló herramientas internas y del cliente.")
-        if not any(internas):
+        if not _son_llamadas_internas(llamadas, permitidas):
             metricas.actualizar(datos)
             return estado, datos
         if ronda == MAX_RONDAS - 1:
@@ -320,45 +349,79 @@ async def _completar_con_herramientas(
         if registrar_herramienta is not None:
             await registrar_herramienta(mensaje)
         for llamada in llamadas:
-            funcion = llamada["function"]
-            try:
-                argumentos = json.loads(funcion["arguments"])
-            except (json.JSONDecodeError, TypeError) as fallo:
-                raise _error(502, "El agente generó argumentos inválidos para una herramienta.") from fallo
-            if not isinstance(argumentos, dict):
-                raise _error(502, "Los argumentos de la herramienta deben ser un objeto.")
-            skill = None
-            for nombre in skills:
-                datos_skill = servicio_skills.obtener(nombre)
-                if datos_skill and funcion["name"] in datos_skill["herramientas"]:
-                    skill = nombre
-                    break
-            if skill is None:
-                raise _error(403, "La herramienta no pertenece a una skill activa.")
-            try:
-                resultado = await servicio_skills.ejecutar(
-                    skill, funcion["name"], argumentos, agente_id,
-                    workspace_id=workspace_id,
-                )
-            except servicio_skills.ErrorSkill as fallo:
-                logger.warning(
-                    "Falló herramienta de skill: agente=%s skill=%s herramienta=%s.",
-                    agente_id, skill, funcion["name"],
-                )
-                resultado = {"error": str(fallo)}
-            else:
-                logger.info(
-                    "Herramienta de skill ejecutada: agente=%s skill=%s herramienta=%s.",
-                    agente_id, skill, funcion["name"],
-                )
-            mensaje_herramienta = {
-                "role": "tool", "tool_call_id": llamada["id"],
-                "content": json.dumps(resultado, ensure_ascii=False),
-            }
+            mensaje_herramienta = await _ejecutar_llamada(llamada, skills, agente_id, workspace_id)
             payload["messages"].append(mensaje_herramienta)
             if registrar_herramienta is not None:
                 await registrar_herramienta(mensaje_herramienta)
     raise _error(502, "No se pudo completar la ejecución de herramientas.")
+
+
+async def _leer_ronda(configuracion, payload):
+    respuesta = await motor.enviar(configuracion, payload)
+    try:
+        contenido = await respuesta.aread()
+        if respuesta.status_code >= 400:
+            raise _error_de_llama(respuesta.status_code, contenido)
+        datos = json.loads(contenido)
+    except (json.JSONDecodeError, UnicodeDecodeError) as fallo:
+        raise _error(502, "llama-server devolvió una respuesta JSON inválida.") from fallo
+    finally:
+        await respuesta.aclose()
+    if not isinstance(datos, dict) or not isinstance(datos.get("choices"), list) or not datos["choices"]:
+        raise _error(502, "llama-server devolvió una respuesta de chat inválida.")
+    return respuesta.status_code, datos
+
+
+def _son_llamadas_internas(llamadas, permitidas):
+    if not all(
+        isinstance(llamada, dict)
+        and isinstance(llamada.get("id"), str) and llamada["id"]
+        and isinstance(llamada.get("function"), dict)
+        and isinstance(llamada["function"].get("name"), str)
+        for llamada in llamadas
+    ):
+        raise _error(502, "El agente generó llamadas de herramientas inválidas.")
+    internas = [llamada["function"]["name"] in permitidas for llamada in llamadas]
+    if any(internas) and not all(internas):
+        raise _error(502, "El agente mezcló herramientas internas y del cliente.")
+    return any(internas)
+
+
+async def _ejecutar_llamada(llamada, skills, agente_id, workspace_id):
+    funcion = llamada["function"]
+    try:
+        argumentos = json.loads(funcion["arguments"])
+    except (json.JSONDecodeError, TypeError) as fallo:
+        raise _error(502, "El agente generó argumentos inválidos para una herramienta.") from fallo
+    if not isinstance(argumentos, dict):
+        raise _error(502, "Los argumentos de la herramienta deben ser un objeto.")
+    skill = None
+    for nombre in skills:
+        datos_skill = servicio_skills.obtener(nombre)
+        if datos_skill and funcion["name"] in datos_skill["herramientas"]:
+            skill = nombre
+            break
+    if skill is None:
+        raise _error(403, "La herramienta no pertenece a una skill activa.")
+    try:
+        resultado = await servicio_skills.ejecutar(
+            skill, funcion["name"], argumentos, agente_id, workspace_id=workspace_id,
+        )
+    except servicio_skills.ErrorSkill as fallo:
+        logger.warning(
+            "Falló herramienta de skill: agente=%s skill=%s herramienta=%s.",
+            agente_id, skill, funcion["name"],
+        )
+        resultado = {"error": str(fallo)}
+    else:
+        logger.info(
+            "Herramienta de skill ejecutada: agente=%s skill=%s herramienta=%s.",
+            agente_id, skill, funcion["name"],
+        )
+    return {
+        "role": "tool", "tool_call_id": llamada["id"],
+        "content": json.dumps(resultado, ensure_ascii=False),
+    }
 
 
 async def _eventos_sinteticos(datos, incluir_uso):

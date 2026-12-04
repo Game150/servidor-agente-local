@@ -8,6 +8,7 @@ import httpx
 
 from app.nucleo import config
 from app.servicios import chat
+from app.servicios.configuracion_chat import Agente, ConfiguracionChat
 from app.servicios.metricas_chat import MetricasChat
 
 
@@ -28,6 +29,25 @@ def respuesta_llamadas(llamadas):
 
 
 class SkillsChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_solicitud_dataclass_libera_flujo_sin_consumir_aunque_fallen_metricas(self):
+        agente = Agente("agente", Path("modelo.gguf"), {})
+        catalogo = ConfiguracionChat(Path("llama-server"), 8080, 5, (agente,))
+        motor = AsyncMock()
+        respuesta = httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=httpx.AsyncByteStream(),
+        )
+        motor.enviar.return_value = respuesta
+        solicitud = chat.SolicitudChat("agente", [{"role": "user", "content": "hola"}], True)
+        with patch("app.servicios.chat.motor", motor), patch(
+            "app.servicios.chat.cargar_catalogo", return_value=catalogo,
+        ), patch("app.servicios.chat.MetricasChat.registrar", side_effect=RuntimeError("log")):
+            flujo = await chat.completar_chat(solicitud)
+            motor.liberar.assert_not_awaited()
+            with self.assertRaisesRegex(RuntimeError, "log"):
+                await flujo.finalizar()
+        self.assertTrue(respuesta.is_closed)
+        motor.liberar.assert_awaited_once()
+
     async def test_n_del_yaml_se_valida_antes_de_reservar(self):
         herramienta = {"type": "function", "function": {"name": "interna"}}
         with tempfile.TemporaryDirectory() as directorio:

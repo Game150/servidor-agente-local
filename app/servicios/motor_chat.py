@@ -93,9 +93,9 @@ class MotorChat:
         anterior, lanza uno nuevo y espera a que el modelo termine de cargar.
         """
         # Si cualquiera de estos datos cambia hace falta reiniciar el proceso.
-        huella = self.huella(config, agente)
-        if self._proceso is not None and self._proceso.returncode is None and self._huella == huella:
+        if self.es_compatible(config, agente):
             return
+        huella = self.huella(config, agente)
         if not config.ejecutable.is_file():
             raise ErrorMotor(f"No existe el ejecutable llama-server: {config.ejecutable}")
         modelo = await asyncio.to_thread(self._resolver_modelo, agente.modelo)
