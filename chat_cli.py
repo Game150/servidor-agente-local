@@ -22,6 +22,7 @@ from rich.markdown import Markdown
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
@@ -63,6 +64,18 @@ COMANDOS_POR_ALIAS = {
 
 def _es_terminal():
     return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _aviso(mensaje):
+    console.print(Text(f"Aviso: {mensaje}", style="yellow"))
+
+
+def _error_ui(mensaje):
+    console.print(Text(f"Error: {mensaje}", style="bold red"))
+
+
+def _encabezado(nombre, estilo):
+    console.print(Text(f"\n{nombre}", style=estilo))
 
 
 def _ruta_historial():
@@ -371,7 +384,7 @@ class SalidaMarkdown:
         if self.vivo is None:
             self.vivo = Live(
                 renderizado, console=console, refresh_per_second=8,
-                vertical_overflow="crop",
+                vertical_overflow="visible",
             )
             self.vivo.start()
         else:
@@ -438,7 +451,7 @@ class ChatCLI:
             try:
                 entrada = self._leer_entrada()
             except KeyboardInterrupt:
-                console.print("\nEntrada cancelada.")
+                _aviso("Entrada cancelada.")
                 continue
             except EOFError:
                 try:
@@ -457,7 +470,7 @@ class ChatCLI:
                     if not self._comando(texto):
                         return
                 except KeyboardInterrupt:
-                    console.print("\nComando cancelado.")
+                    _aviso("Comando cancelado.")
                 continue
             self._enviar_mensaje(entrada)
 
@@ -488,26 +501,30 @@ class ChatCLI:
     def _enviar_mensaje(self, texto):
         if self.sesion_id is not None:
             if self.estado_sesion == "aprobacion":
-                console.print("Hay un cambio pendiente. Usa /aprobar o /rechazar.")
+                _aviso("Hay un cambio pendiente. Usa /aprobar o /rechazar.")
                 return
+            _encabezado("Tú", "bold green")
+            console.print(Text(texto))
             self._enviar_turno_sesion(texto)
             return
         if self.pendiente:
-            console.print("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
             return
         if self._requiere_workspace() and not self.workspace_id:
-            console.print("La skill de archivos requiere un workspace. Usa /workspace.")
+            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
             return
+        _encabezado("Tú", "bold green")
+        console.print(Text(texto))
         self.mensajes.append({"role": "user", "content": texto})
         self.pendiente = True
         self._enviar_turno()
 
     def _pegar_mensaje(self):
         if self.pendiente:
-            console.print("Hay un turno pendiente. Usa /retry, /discard o /new.")
+            _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
             return
         if self._requiere_workspace() and not self.workspace_id:
-            console.print("La skill de archivos requiere un workspace. Usa /workspace.")
+            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
             return
         console.print("Escribe o pega el mensaje; /fin en una línea lo envía y /cancelar lo descarta.")
         lineas = []
@@ -521,11 +538,11 @@ class ChatCLI:
                     break
                 lineas.append(linea)
         except (EOFError, KeyboardInterrupt):
-            console.print("\nMensaje descartado.")
+            _aviso("Mensaje descartado.")
             return
         texto = "\n".join(lineas)
         if not texto.strip():
-            console.print("El mensaje está vacío.")
+            _aviso("El mensaje está vacío.")
             return
         self._enviar_mensaje(texto)
 
@@ -546,7 +563,7 @@ class ChatCLI:
             if not any(item["id"] == solicitado for item in self.agentes):
                 raise ErrorCLI(f"No existe el agente '{solicitado}'.")
             return solicitado
-        tabla = Table(title="Agentes", show_header=True)
+        tabla = Table(title="Agentes", show_header=True, header_style="bold cyan")
         tabla.add_column("#", style="green")
         tabla.add_column("ID")
         for indice, item in enumerate(self.agentes, 1):
@@ -567,7 +584,7 @@ class ChatCLI:
                 return elementos[int(eleccion) - 1]["id"]
             if any(item["id"] == eleccion for item in elementos):
                 return eleccion
-            console.print("Selecciona un número o ID de la lista, o cancela con Enter.")
+            _aviso("Selecciona un número o ID de la lista, o cancela con Enter.")
 
     def _cargar_datos_agente(self, agente=None):
         identificador = agente if agente is not None else self.agente
@@ -636,9 +653,9 @@ class ChatCLI:
         activas = ", ".join(self._skills_activas()) or "ninguna"
         console.print(f"[bold cyan]Skills:[/bold cyan] {escape(activas)}")
         if self.workspace_id and not self._requiere_workspace():
-            console.print(
-                "[yellow]El workspace no da acceso a archivos por sí solo. "
-                "Activa la skill archivos con /habilidades.[/yellow]"
+            _aviso(
+                "El workspace no da acceso a archivos por sí solo. "
+                "Activa la skill archivos con /habilidades."
             )
 
     def _enviar_turno(self):
@@ -650,6 +667,7 @@ class ChatCLI:
             compactar=self.compactar,
         )
         salida = SalidaMarkdown()
+        _encabezado(self.agente or "Asistente", "bold cyan")
         inicio = time.monotonic()
         self.ultimo_uso = None
         espera = console.status("Esperando respuesta de la API...", spinner="dots")
@@ -657,11 +675,11 @@ class ChatCLI:
         try:
             resultado = self.api.completar_stream(cuerpo, salida.agregar)
         except KeyboardInterrupt:
-            console.print("\nTurno interrumpido; comprueba posibles efectos de skills antes de /retry.")
+            _aviso("Turno interrumpido; comprueba posibles efectos de skills antes de /retry.")
             return
         except ErrorCLI as error:
-            console.print(f"[bold red]{escape(str(error))}[/bold red]")
-            console.print("El mensaje sigue pendiente; revisa el estado antes de usar /retry.")
+            _error_ui(str(error))
+            _aviso("El mensaje sigue pendiente; revisa el estado antes de usar /retry.")
             return
         finally:
             espera.stop()
@@ -670,11 +688,11 @@ class ChatCLI:
 
         self.ultimo_uso = resultado.uso
         if resultado.motivo_fin == "length":
-            console.print("[yellow]Respuesta incompleta: se alcanzó el límite de tokens.[/yellow]")
-            console.print("El mensaje sigue pendiente; /retry puede volver a ejecutar skills.")
+            _aviso("Respuesta incompleta: se alcanzó el límite de tokens.")
+            _aviso("El mensaje sigue pendiente; /retry puede volver a ejecutar skills.")
             return
         if not resultado.texto.strip():
-            console.print("La API no devolvió texto final; el mensaje sigue pendiente.")
+            _aviso("La API no devolvió texto final; el mensaje sigue pendiente.")
             return
         if resultado.mensajes_compactados is not None:
             self.mensajes = resultado.mensajes_compactados
@@ -684,6 +702,8 @@ class ChatCLI:
         resumen = f"{self.ultima_duracion:.1f} s"
         if type(tokens) is int:
             resumen += f"  ·  {tokens} tokens"
+        else:
+            resumen += "  ·  tokens no disponibles"
         console.print(f"[dim]{resumen}[/dim]")
 
     def _enviar_turno_sesion(self, texto):
@@ -695,20 +715,20 @@ class ChatCLI:
                 {"mensaje": texto},
             )
         except KeyboardInterrupt:
-            console.print("\nSolicitud interrumpida; el servidor podría seguir ejecutándola.")
-            console.print("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
+            _aviso("Solicitud interrumpida; el servidor podría seguir ejecutándola.")
+            _aviso("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
             return
         except ErrorCLI as error:
-            console.print(f"[bold red]{escape(str(error))}[/bold red]")
-            console.print("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
+            _error_ui(str(error))
+            _aviso("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
             return
         finally:
             espera.stop()
         try:
             self._mostrar_sesion(datos)
         except ErrorCLI as error:
-            console.print(f"[bold red]{escape(str(error))}[/bold red]")
-            console.print("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
+            _error_ui(str(error))
+            _aviso("Consulta /sesion abrir ID para revisar el estado antes de continuar.")
 
     def _mostrar_sesion(self, datos):
         estado = datos.get("estado")
@@ -742,20 +762,21 @@ class ChatCLI:
             console.print(Panel(Text(pregunta["texto"]), title="Pregunta pendiente"))
         elif estado == "aprobacion":
             console.print(Panel(
-                Text(aprobacion["diff"] or "(archivo vacío)"),
+                Syntax(aprobacion["diff"] or "(archivo vacío)", "diff", word_wrap=True),
                 title=f"Propuesta: {escape(aprobacion['operacion'])} {escape(aprobacion['ruta'])}",
             ))
             console.print("Revisa el cambio completo y usa /aprobar o /rechazar.")
         elif estado == "lista" and mensajes:
             ultimo = mensajes[-1]
             if isinstance(ultimo, dict) and ultimo.get("role") == "assistant" and isinstance(ultimo.get("content"), str):
+                _encabezado(self.agente or "Asistente", "bold cyan")
                 console.print(Markdown(ultimo["content"]))
         elif estado in ("ejecutando", "interrumpida"):
-            console.print(f"[yellow]Sesión {estado}; no se reintentará automáticamente.[/yellow]")
+            _aviso(f"Sesión {estado}; no se reintentará automáticamente.")
 
     def _decidir_cambio(self, aprobada):
         if not self.sesion_id or self.estado_sesion != "aprobacion" or not self.aprobacion_id:
-            console.print("No hay ningún cambio pendiente de aprobación.")
+            _aviso("No hay ningún cambio pendiente de aprobación.")
             return
         accion = "aplicar" if aprobada else "rechazar"
         if not self._confirmar(f"¿Confirmas {accion} este cambio?"):
@@ -768,8 +789,8 @@ class ChatCLI:
             self._mostrar_sesion(resultado)
         except (ErrorCLI, KeyboardInterrupt) as error:
             if isinstance(error, ErrorCLI):
-                console.print(f"[bold red]{escape(str(error))}[/bold red]")
-            console.print("Comprueba /sesion abrir ID antes de volver a intentarlo.")
+                _error_ui(str(error))
+            _aviso("Comprueba /sesion abrir ID antes de volver a intentarlo.")
 
     def _mostrar_plan(self):
         if not self.plan:
@@ -850,7 +871,7 @@ class ChatCLI:
                     self.aprobacion_id = None
                 console.print("Sesión eliminada.")
         else:
-            console.print("Usa /sesion crear, listar, abrir ID o eliminar ID.")
+            _aviso("Usa /sesion crear, listar, abrir ID o eliminar ID.")
 
     def _comando(self, entrada):
         nombre, _, argumento = entrada.partition(" ")
@@ -861,12 +882,12 @@ class ChatCLI:
             mensaje = "Comando desconocido. Usa /help."
             if sugerencias:
                 mensaje += f" ¿Quisiste decir {sugerencias[0]}?"
-            console.print(f"[red]{escape(mensaje)}[/red]")
+            _error_ui(mensaje)
             return True
         try:
             return getattr(self, comando.manejador)(argumento) is not False
         except (ErrorCLI, httpx.HTTPError) as error:
-            console.print(f"[bold red]{escape(str(error))}[/bold red]")
+            _error_ui(str(error))
         return True
 
     def _cmd_help(self, argumento):
@@ -895,7 +916,7 @@ class ChatCLI:
 
     def _cmd_discard(self, argumento):
         if not self.pendiente:
-            console.print("No hay un turno pendiente para descartar.")
+            _aviso("No hay un turno pendiente para descartar.")
         elif self._confirmar("¿Descartar el mensaje pendiente? Las skills ya ejecutadas no se deshacen."):
             self.mensajes.pop()
             self.pendiente = False
@@ -903,39 +924,39 @@ class ChatCLI:
 
     def _cmd_retry(self, argumento):
         if argumento or not self.pendiente:
-            console.print("No hay un turno pendiente para reintentar.")
+            _aviso("No hay un turno pendiente para reintentar.")
         elif self._confirmar("Se usarán las opciones actuales y la API podría repetir skills. ¿Reintentar?"):
             self._enviar_turno()
 
     def _cmd_agent(self, argumento):
         if self.sesion_id:
-            console.print("Usa /nuevo para salir de la sesión antes de cambiar de agente.")
+            _aviso("Usa /nuevo para salir de la sesión antes de cambiar de agente.")
         elif self.pendiente:
-            console.print("Resuelve el turno pendiente con /retry o /discard antes de cambiar de agente.")
+            _aviso("Resuelve el turno pendiente con /retry o /discard antes de cambiar de agente.")
         else:
             self._cambiar_agente(argumento or None)
 
     def _cmd_paste(self, argumento):
         if argumento:
-            console.print("Usa /paste sin argumentos.")
+            _aviso("Usa /paste sin argumentos.")
         else:
             self._pegar_mensaje()
 
     def _cmd_skills(self, argumento):
         if self.sesion_id:
-            console.print("Usa /nuevo antes de cambiar las skills de una sesión.")
+            _aviso("Usa /nuevo antes de cambiar las skills de una sesión.")
         else:
             self._comando_skills(argumento)
 
     def _cmd_workspace(self, argumento):
         if self.sesion_id:
-            console.print("Usa /nuevo antes de cambiar el workspace de una sesión.")
+            _aviso("Usa /nuevo antes de cambiar el workspace de una sesión.")
         else:
             self._comando_workspace(argumento)
 
     def _cmd_compact(self, argumento):
         if self.sesion_id:
-            console.print("La compactación no está disponible en sesiones guardadas.")
+            _aviso("La compactación no está disponible en sesiones guardadas.")
         else:
             self._comando_compactar(argumento)
 
@@ -973,7 +994,7 @@ class ChatCLI:
     def _comando_skills(self, argumento):
         self._actualizar_skills()
         if not argumento:
-            tabla = Table(title="Skills (máximo dos en una solicitud)")
+            tabla = Table(title="Skills (máximo dos en una solicitud)", header_style="bold cyan")
             tabla.add_column("#", style="green")
             tabla.add_column("Estado")
             tabla.add_column("ID")
@@ -991,7 +1012,7 @@ class ChatCLI:
             console.print(tabla)
             console.print("Usa /skills ID para alternar, /skills off para ninguna o /skills reset para usar el agente.")
             if not skills:
-                console.print("No hay skills disponibles.")
+                _aviso("No hay skills disponibles.")
                 return
             argumento = self._elegir_id(skills, "Skill para alternar")
             if argumento is None:
@@ -1009,7 +1030,7 @@ class ChatCLI:
             self.skills_override = self._validar_skills(actuales)
         self._mostrar_seleccion()
         if self.pendiente:
-            console.print("El turno sigue pendiente; /retry usará estas skills tras confirmar.")
+            _aviso("El turno sigue pendiente; /retry usará estas skills tras confirmar.")
 
     def _comando_workspace(self, argumento):
         datos = self.api.obtener_json("/agent/workspaces")
@@ -1021,7 +1042,7 @@ class ChatCLI:
             raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
         self.workspaces = workspaces
         if not argumento:
-            tabla = Table(title="Workspaces")
+            tabla = Table(title="Workspaces", header_style="bold cyan")
             tabla.add_column("#", style="green")
             tabla.add_column("ID")
             tabla.add_column("Nombre")
@@ -1030,7 +1051,7 @@ class ChatCLI:
             console.print(tabla)
             console.print("Usa /workspace ID para seleccionar uno.")
             if not workspaces:
-                console.print("No hay workspaces disponibles.")
+                _aviso("No hay workspaces disponibles.")
                 return
             argumento = self._elegir_id(workspaces, "Workspace")
             if argumento is None:
@@ -1041,19 +1062,19 @@ class ChatCLI:
         self.workspace_id = argumento
         self._mostrar_seleccion()
         if self.pendiente:
-            console.print("El turno sigue pendiente; /retry usará este workspace tras confirmar.")
+            _aviso("El turno sigue pendiente; /retry usará este workspace tras confirmar.")
 
     def _comando_compactar(self, argumento):
         argumento = {
             "activar": "on", "desactivar": "off",
         }.get(argumento.lower(), argumento.lower())
         if argumento not in ("on", "off"):
-            console.print("Usa /compactar activar o /compactar desactivar.")
+            _aviso("Usa /compactar activar o /compactar desactivar.")
         else:
             self.compactar = argumento == "on"
             console.print(f"Compactación explícita: {'activada' if self.compactar else 'desactivada'}.")
             if self.pendiente:
-                console.print("El turno sigue pendiente; /retry usará este ajuste tras confirmar.")
+                _aviso("El turno sigue pendiente; /retry usará este ajuste tras confirmar.")
 
     def _mostrar_estado(self):
         tabla = Table(title="Estado de la sesión", show_header=False)
@@ -1079,14 +1100,17 @@ class ChatCLI:
 
     @staticmethod
     def _confirmar(pregunta):
-        return Prompt.ask(pregunta, choices=["s", "n"], default="n").lower() == "s"
+        return Prompt.ask(
+            f"[bold cyan]Confirmación:[/bold cyan] {escape(pregunta)}",
+            choices=["s", "n"], default="n",
+        ).lower() == "s"
 
     @staticmethod
     def _ayuda():
         console.print("[bold]Comandos[/bold]")
         for comando in COMANDOS:
             nombres = ", ".join((comando.nombre, *comando.alias))
-            console.print(f"{nombres} {comando.argumentos}  {comando.descripcion}")
+            console.print(Text(f"{nombres} {comando.argumentos}  {comando.descripcion}"))
         console.print(
             "Enter cancela los menús. /fin envía y /cancelar descarta en /pegar.\n"
             "Las skills se ejecutan en el servidor; el CLI no ejecuta comandos locales."
@@ -1120,13 +1144,13 @@ def main(argv=None):
                         ChatCLI(api, args.agent, args.workspace, args.skills).ejecutar()
                     return 0
                 except ErrorAutenticacion as error:
-                    console.print(f"[bold red]{escape(str(error))}[/bold red]")
+                    _error_ui(str(error))
                     console.print("Introduce la API key para este servidor; no se guardará.")
                     clave = Prompt.ask("API key (Enter cancela)", password=True, default="")
                     if not clave:
                         return 1
                 except (ErrorCLI, httpx.HTTPError) as error:
-                    console.print(f"[bold red]{escape(str(error))}[/bold red]")
+                    _error_ui(str(error))
                     if args.server is not None:
                         return 1
                     console.print("Elige otro servidor o usa Ctrl+C para salir.")
