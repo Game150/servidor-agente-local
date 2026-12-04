@@ -9,4 +9,4 @@ workspaces:
 
   - id: servidor-agente-local
     nombre: Servidor Agente Local
-    ruta: "~/Projecto-IA/restructuración/servidor-agente-local"
+    ruta: "~/Projecto-IA/servidor-agente-local"

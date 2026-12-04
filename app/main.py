@@ -13,7 +13,7 @@ from app.nucleo.enrutador import Enrutador
 from app.nucleo.registro import configurar_logging, logger
 from app.rutas import (
     agente, chat, completions, embeddings, mcp, memoria,
-    modelos, salud, sistema, skills,
+    modelos, salud, sesiones, sistema, skills,
 )
 from app.servicios.motor_chat import motor
 from app.servicios.mcp import gestor as gestor_mcp
@@ -22,7 +22,7 @@ from app.servicios.mcp import gestor as gestor_mcp
 # Cada módulo de rutas tiene su propio `router`; aquí se unen en uno solo.
 enrutador = Enrutador()
 for modulo in (agente, chat, completions, embeddings, mcp, memoria,
-               modelos, salud, sistema, skills):
+               modelos, salud, sesiones, sistema, skills):
     enrutador.incluir(modulo.router)
 
 

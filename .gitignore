@@ -2,6 +2,10 @@
 __pycache__/
 *.py[cod]
 
+# Entornos virtuales locales
+.venv/
+.venv-linux/
+
 # Caché centralizada
 .cache/
 

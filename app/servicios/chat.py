@@ -48,6 +48,7 @@ async def completar_chat(
     skills_solicitadas: list[str] | None = None,
     compactar_contexto: bool = False,
     workspace_id: str | None = None,
+    registrar_herramienta: Callable[[dict], Awaitable[None]] | None = None,
 ):
     """Genera una conversación y ejecuta solo las herramientas de skills habilitadas.
 
@@ -166,7 +167,7 @@ async def completar_chat(
             payload.pop("stream_options", None)
             estado, datos = await _completar_con_herramientas(
                 catalogo, payload, nombres_skill, skills_activas,
-                agente.id, metricas, workspace_id,
+                agente.id, metricas, workspace_id, registrar_herramienta,
             )
             if compactado is not None:
                 datos["contexto_compactado"] = _datos_compactacion(compactado_cliente)
@@ -270,6 +271,7 @@ async def completar_chat(
 
 async def _completar_con_herramientas(
     configuracion, payload, permitidas, skills, agente_id, metricas, workspace_id,
+    registrar_herramienta=None,
 ):
     """Ejecuta rondas acotadas de herramientas locales antes de devolver el chat."""
     for ronda in range(6):
@@ -311,6 +313,8 @@ async def _completar_con_herramientas(
             raise _error(502, "El agente superó el límite de rondas de herramientas.")
 
         payload["messages"].append(mensaje)
+        if registrar_herramienta is not None:
+            await registrar_herramienta(mensaje)
         for llamada in llamadas:
             funcion = llamada["function"]
             try:
@@ -343,10 +347,13 @@ async def _completar_con_herramientas(
                     "Herramienta de skill ejecutada: agente=%s skill=%s herramienta=%s.",
                     agente_id, skill, funcion["name"],
                 )
-            payload["messages"].append({
+            mensaje_herramienta = {
                 "role": "tool", "tool_call_id": llamada["id"],
                 "content": json.dumps(resultado, ensure_ascii=False),
-            })
+            }
+            payload["messages"].append(mensaje_herramienta)
+            if registrar_herramienta is not None:
+                await registrar_herramienta(mensaje_herramienta)
     raise _error(502, "No se pudo completar la ejecución de herramientas.")
 
 

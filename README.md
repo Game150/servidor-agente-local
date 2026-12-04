@@ -35,15 +35,32 @@ llama-server      proceso local administrado por la aplicación
 
 ## Requisitos y puesta en marcha
 
-Se necesita Python, las dependencias de [`requirements.txt`](requirements.txt)
+Se necesita Python 3.10 o posterior, las dependencias de [`requirements.txt`](requirements.txt)
 y una compilación de llama.cpp que incluya `llama-server`. El modelo GGUF debe
 estar disponible localmente o en una unidad accesible.
 
-1. Instala las dependencias desde la raíz del proyecto:
+1. Prepara el entorno desde la raíz del proyecto:
+
+   En Windows:
 
    ```powershell
-   python -m pip install -r requirements.txt
+   .\preparar-entorno.cmd
    ```
+
+   En Linux:
+
+   ```sh
+   bash ./preparar-entorno.sh
+   ```
+
+   Los scripts crean `.venv` en Windows o `.venv-linux` en Linux, o reutilizan
+   el entorno existente. Instalan o actualizan las dependencias según
+   `requirements.txt` y comprueban su compatibilidad. Puedes ejecutarlos otra
+   vez para actualizar; detén antes el servidor y el CLI que usen ese entorno.
+   Requieren Python y acceso al índice de paquetes; en Linux puede ser necesario
+   instalar el paquete de `venv` correspondiente a tu distribución. No instalan
+   Python, llama.cpp ni modelos. Si un entorno existente está incompleto, el
+   script informa el error sin borrarlo.
 
 2. Revisa [`app/nucleo/config.py`](app/nucleo/config.py). Selecciona
    automáticamente el ejecutable incluido y la carpeta de modelos según el
@@ -182,11 +199,67 @@ skills que ya se hayan ejecutado. `/new` y `/exit` piden confirmación antes de
 perder el historial. `/ayuda` muestra todos los alias en español; los comandos
 originales en inglés siguen disponibles.
 
-El historial vive solo en memoria y se pierde al salir. El CLI no ejecuta
+Por defecto, el historial vive solo en memoria y se pierde al salir. El CLI no ejecuta
 herramientas locales, comandos ni acciones MCP: envía el chat a la API, donde
 las skills conservan sus validaciones y límites. No inicia ni detiene el motor
 de forma explícita, pero el primer mensaje puede hacer que la API lo inicie bajo
-demanda. No se incluyen todavía guardado de sesiones ni adjuntos de imágenes.
+demanda. No se incluyen adjuntos de imágenes.
+
+### Sesiones persistentes
+
+Las sesiones son optativas y requieren que el servidor tenga `API_KEY`
+configurada. Selecciona agente, skills y workspace antes de usar `/sesion crear`
+en una conversación vacía. Usa `/sesion listar` y `/sesion abrir ID` para
+retomarla, `/plan` para consultar su plan y `/sesion eliminar ID` para borrarla
+tras confirmar. `/nuevo` abandona la sesión activa sin borrar la copia guardada.
+El agente, las skills y el workspace de una sesión no se cambian desde el CLI.
+
+En una sesión, el agente dispone de herramientas para publicar un plan y
+preguntar al usuario. Cuando pregunta mediante la herramienta, la sesión queda
+en espera; el siguiente mensaje se entrega como respuesta y continúa la tarea
+con el historial de las herramientas anteriores. El plan se muestra al terminar
+cada solicitud, no en tiempo real. La calidad del plan y el uso de estas
+herramientas dependen de que el modelo admita llamadas de herramientas y las
+utilice correctamente. Los turnos de sesión no tienen streaming ni admiten la
+compactación actual; los historiales largos pueden agotar el contexto.
+
+Las sesiones se guardan en `DATA_DIR/sesiones.sqlite3`, incluyendo mensajes,
+argumentos y resultados de herramientas, que pueden contener datos sensibles.
+No hay aislamiento por usuario: cualquier cliente autorizado con la misma
+`API_KEY` puede leerlas o borrarlas. Protege el directorio, la clave y la
+conexión; HTTP sin TLS no cifra estos datos. Un fallo o reinicio durante una
+ejecución la marca como interrumpida y no la repite automáticamente, pues alguna
+skill ya podría haber producido efectos. Revisa sus resultados antes de iniciar
+otra tarea; una sesión interrumpida puede consultarse o eliminarse.
+
+### Creación y edición con aprobación
+
+En un servidor POSIX compatible (por ejemplo Linux), una sesión con la skill
+`archivos` activa y un workspace seleccionado puede proponer crear un archivo
+UTF-8 o reemplazar una coincidencia exacta y única en uno existente. Las
+carpetas de destino deben existir; no se crean carpetas, no se borran archivos
+y no se ejecutan comandos. La creación no sobrescribe archivos existentes.
+Los archivos y el resultado están limitados a 128 KiB.
+
+El CLI muestra el diff completo y espera `/aprobar` o `/rechazar`, con
+confirmación. La propuesta queda guardada si se cierra el CLI; ábrela con
+`/sesion abrir ID` para revisarla. Solo la aprobación explícita aplica el
+cambio; responder «sí» como mensaje no lo aprueba. Si se rechaza, el agente
+recibe el resultado y continúa. Si el archivo o la carpeta cambian entre la
+vista previa y la aprobación, la operación falla sin aplicarse; una ejecución
+interrumpida no se repite automáticamente. No modifiques archivos al mismo
+tiempo que se está aplicando una aprobación: las ediciones del agente se
+coordinan entre sí, pero otras aplicaciones no usan ese bloqueo y podrían
+escribir entre la última comprobación y el reemplazo.
+
+No se aceptan rutas absolutas, rutas que escapen del workspace, enlaces
+simbólicos ni carpetas excluidas como `.git`, entornos virtuales y
+`node_modules`. El reemplazo de un archivo es atómico y conserva los permisos
+Unix, pero puede cambiar su inodo, propietario, ACL o atributos extendidos.
+En Windows la escritura se rechaza explícitamente; la lectura sigue disponible.
+El historial y la vista previa se guardan en la base de sesiones, por lo que
+pueden contener contenido sensible. La misma API key autoriza consultar y
+aprobar propuestas desde cualquier cliente autorizado.
 
 ## Configuración de agentes
 
@@ -305,6 +378,23 @@ consulta bajo demanda con `amd-smi` (incluido en el runtime ROCm si está
 disponible) o `nvidia-smi`; si no se encuentra una herramienta compatible, la
 respuesta informa que la telemetría no está disponible. Estas consultas no
 cargan modelos ni ejecutan inferencia.
+
+### API de sesiones
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `POST /agent/sessions` | Crea una sesión con `agente` y opcionalmente `skills` y `workspace_id`. |
+| `GET /agent/sessions` | Lista hasta 100 sesiones recientes. |
+| `GET /agent/sessions/{id}` | Consulta estado, mensajes, plan y pregunta pendiente. |
+| `POST /agent/sessions/{id}/turn` | Envía `{ "mensaje": "..." }` o responde una pregunta pendiente. |
+| `POST /agent/sessions/{id}/approval` | Aprueba o rechaza la propuesta pendiente con `{ "id": "...", "aprobada": true/false }`. |
+| `DELETE /agent/sessions/{id}` | Elimina una sesión que no esté ejecutándose. |
+
+Solo se permite un turno a la vez por sesión. Los estados son `lista`,
+`ejecutando`, `esperando`, `aprobacion` e `interrumpida`. La sesión conserva los resultados
+de herramientas y el plan; no se reanudan automáticamente ejecuciones
+interrumpidas. Si se omite `skills`, se usan los valores actuales del agente en
+cada turno. Estos endpoints requieren `API_KEY` y devuelven JSON completo.
 
 ### Memoria
 

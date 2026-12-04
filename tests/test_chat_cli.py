@@ -13,6 +13,65 @@ from chat_cli import (
 
 
 class ChatCliTests(unittest.TestCase):
+    def test_revision_exige_confirmar_y_solo_envia_el_id_mostrado(self):
+        api = Mock()
+        chat = ChatCLI(api)
+        chat.sesion_id = "abc"
+        propuesta = {
+            "estado": "aprobacion", "plan": [], "mensajes": [],
+            "aprobacion": {"id": "p1", "ruta": "nota.txt", "operacion": "crear", "diff": "+hola\n"},
+        }
+        api.enviar_json.return_value = {"estado": "lista", "plan": [], "mensajes": []}
+        salida = io.StringIO()
+        with patch("chat_cli.console", Console(file=salida, force_terminal=False)):
+            chat._mostrar_sesion(propuesta)
+            chat._enviar_mensaje("sí")
+            api.enviar_json.assert_not_called()
+            with patch.object(chat, "_confirmar", side_effect=[False, True]):
+                chat._comando("/aprobar")
+                api.enviar_json.assert_not_called()
+                chat._comando("/aprobar")
+        api.enviar_json.assert_called_once_with(
+            "/agent/sessions/abc/approval", {"id": "p1", "aprobada": True},
+        )
+        self.assertIn("+hola", salida.getvalue())
+
+    def test_sesion_crear_preguntar_y_reabrir(self):
+        api = Mock()
+        base = {
+            "id": "abc", "agente": "uno", "skills": [], "workspace_id": None,
+            "mensajes": [], "plan": [], "pregunta": None, "estado": "lista",
+        }
+        pendiente = {
+            **base, "estado": "esperando", "pregunta": {"id": "q", "texto": "¿Qué opción?"},
+            "plan": [{"descripcion": "Continuar", "estado": "pendiente"}],
+        }
+        final = {
+            **base, "mensajes": [{"role": "assistant", "content": "Terminé"}],
+        }
+        api.enviar_json.side_effect = [base, pendiente, final]
+        api.obtener_json.side_effect = lambda ruta: {
+            "/agent/sessions/abc": pendiente,
+            "/agents/uno": {"id": "uno", "skills": []},
+        }[ruta]
+        cli = ChatCLI(api)
+        cli.agente = "uno"
+        cli.datos_agente = {"id": "uno", "skills": []}
+        salida = io.StringIO()
+        with patch("chat_cli.console", Console(file=salida, force_terminal=False)):
+            cli._comando("/sesion crear")
+            cli._enviar_mensaje("Hazlo")
+            self.assertEqual(cli.estado_sesion, "esperando")
+            with patch.object(cli, "_confirmar", return_value=True):
+                cli._comando("/sesion abrir abc")
+            cli._enviar_mensaje("La primera")
+        self.assertIn("¿Qué opción?", salida.getvalue())
+        self.assertIn("Continuar", salida.getvalue())
+        self.assertIn("Terminé", salida.getvalue())
+        self.assertEqual(api.enviar_json.call_args.args, (
+            "/agent/sessions/abc/turn", {"mensaje": "La primera"},
+        ))
+
     def test_arranque_interactivo_elige_servidor_y_agente_sin_iniciar_motor(self):
         solicitudes = []
 
