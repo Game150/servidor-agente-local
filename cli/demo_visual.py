@@ -22,6 +22,7 @@ from cli.entrada import _enmarcar_sesion, _modo_simple, _preparar_salida, _recua
 
 
 def mostrar_entrada(cli, simple):
+    aplicacion._separar_entrada()
     if "NO_COLOR" in os.environ or not aplicacion._es_terminal():
         aplicacion.console.print("Entrada simulada: > Escribe tu mensaje aquí...")
     elif simple:

@@ -95,6 +95,10 @@ def _encabezado(nombre, estilo):
     mostrar_encabezado(console, nombre)
 
 
+def _separar_entrada():
+    console.print()
+
+
 def _preguntar_conservar():
     pregunta = "¿Mantener la respuesta parcial o descartarla? [m/d] "
     try:
@@ -207,6 +211,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     def _leer_entrada(self):
         if not _es_terminal():
             return Prompt.ask("\n> ")
+        _separar_entrada()
         if self._sesion_entrada is None:
             self._sesion_entrada = PromptSession(
                 history=HistorialSeguro(str(_ruta_historial())),
