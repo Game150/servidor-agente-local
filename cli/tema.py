@@ -47,7 +47,11 @@ SIMBOLOS = {
 }
 MARCO = ("╭", "╮", "╰", "╯", "─", "│")
 MARCO_SIMPLE = ("+", "+", "+", "+", "-", "|")
-PT_ESTILOS = {"bottom-toolbar": "noreverse", "bottom-toolbar.text": "noreverse fg:ansibrightblack"}
+PT_ESTILOS = {
+    "bottom-toolbar": "noreverse",
+    "bottom-toolbar.text": "noreverse fg:ansibrightblack",
+    "placeholder": "fg:ansibrightblack",
+}
 PT_AYUDA = "fg:ansibrightblack"
 SEPARACION = " · "
 SEPARACION_SIMPLE = " . "

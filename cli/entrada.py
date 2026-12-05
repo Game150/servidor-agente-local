@@ -10,6 +10,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Dimension, HSplit, VSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.utils import get_cwidth
 from rich.panel import Panel
 from rich.text import Text
 
@@ -42,6 +43,14 @@ def _recuadro_simulado(simple=False, ancho=100, demo=False):
     )
 
 
+def _altura_entrada(texto, filas_terminal, columnas_terminal):
+    ancho = max(1, min(columnas_terminal, 100) - 4)
+    lineas = sum(max(1, (get_cwidth(linea.expandtabs(4)) + ancho - 1) // ancho)
+                 for linea in texto.split("\n"))
+    limite = max(1, min(10, filas_terminal // 3))
+    return min(lineas, limite)
+
+
 def _enmarcar_sesion(sesion, nombre=None):
     """Conserva el control y los menús de PromptSession dentro del marco."""
     layout = sesion.app.layout.container
@@ -62,12 +71,20 @@ def _enmarcar_sesion(sesion, nombre=None):
     superior_i, superior_d, inferior_i, inferior_d, _, vertical = tema.MARCO
     titulo = (lambda: f" {str(nombre() or 'Asistente')[:30]} ") if nombre else None
     ayuda = (lambda: " Enter enviar · Alt+Enter nueva línea · Tab completar ") if nombre else None
+    def altura():
+        tamano = sesion.app.output.get_size()
+        return _altura_entrada(sesion.default_buffer.text, tamano.rows, tamano.columns)
+
     marco = HSplit([
         borde(superior_i, superior_d, titulo),
-        VSplit([Window(char=vertical, width=1), entrada, Window(char=vertical, width=1)]),
+        VSplit([Window(char=vertical, width=1), entrada, Window(char=vertical, width=1)],
+               height=lambda: Dimension.exact(altura())),
         borde(inferior_i, inferior_d, ayuda),
     ], width=Dimension(preferred=100, max=100))
-    layout.children[0] = VSplit([marco, Window(width=Dimension(preferred=0))])
+    layout.children[0] = VSplit(
+        [marco, Window(width=Dimension(preferred=0))],
+        height=lambda: Dimension.exact(altura() + 2),
+    )
 
 
 def _ruta_historial():
