@@ -8,22 +8,48 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 import chat_cli
+from cli.vista import separar_bloques
 
 
 class VistaTests(unittest.TestCase):
-    def test_markdown_largo_no_se_recorta_al_finalizar(self):
+    def test_markdown_largo_no_pierde_ni_duplica_bloques_y_cierra_el_ultimo(self):
         archivo = io.StringIO()
-        terminal = Console(file=archivo, force_terminal=True, color_system=None, width=80, height=4)
-        texto = "\n\n".join(f"Linea-{numero:03d}" for numero in range(25))
+        terminal = Console(file=archivo, force_terminal=False, width=80, height=4)
+        texto = "\n\n".join(f"Bloque-{numero:03d}" for numero in range(25))
+        texto += "\n\nEl último bloque todavía se está escribiendo"
         with patch("chat_cli.console", terminal):
             salida = chat_cli.SalidaMarkdown()
-            salida.agregar(texto)
-            self.assertEqual(salida.vivo.vertical_overflow, "visible")
-            inicio_final = len(archivo.getvalue())
+            for fragmento in (texto[:120], texto[120:400], texto[400:]):
+                salida.agregar(fragmento)
             salida.cerrar()
-        final = archivo.getvalue()[inicio_final:]
-        self.assertIn("Linea-000", final)
-        self.assertIn("Linea-024", final)
+        renderizado = archivo.getvalue()
+        for numero in range(25):
+            self.assertEqual(renderizado.count(f"Bloque-{numero:03d}"), 1)
+        self.assertEqual(renderizado.count("El último bloque todavía se está escribiendo"), 1)
+
+    def test_renderizado_constrain_responde_a_ancho_terminal_y_limita_lectura(self):
+        terminal = Console(file=io.StringIO(), width=120, height=8)
+        salida = chat_cli.SalidaMarkdown()
+        renderizable = salida._renderizar("palabra " * 50)
+        ancha = terminal.options.update(width=120)
+        estrecha = terminal.options.update(width=42)
+        self.assertLessEqual(max(map(len, terminal.render_lines(renderizable, ancha))), 100)
+        self.assertLessEqual(max(map(len, terminal.render_lines(renderizable, estrecha))), 42)
+
+    def test_separacion_conserva_bloques_completos_y_retiene_el_incompleto(self):
+        markdown = (
+            "```python\nprint(1)\n```\n\n"
+            "| A | B |\n| - | - |\n| x | y |\n\n"
+            "- uno\n\n- dos\n\n"
+            "Párrafo que sigue"
+        )
+        completos, pendiente = separar_bloques(markdown)
+        self.assertIn("```python", completos)
+        self.assertIn("| x | y |", completos)
+        self.assertIn("- dos", completos)
+        self.assertEqual(pendiente, "Párrafo que sigue")
+        _, codigo_abierto = separar_bloques("```python\nprint(1)\n")
+        self.assertEqual(codigo_abierto, "```python\nprint(1)\n")
 
     def test_cabeceras_y_pie_sin_porcentaje_de_contexto_no_expuesto(self):
         archivo = io.StringIO()
@@ -60,6 +86,7 @@ class VistaTests(unittest.TestCase):
         self.assertEqual(len(paneles), 1)
         self.assertIsInstance(paneles[0].renderable, Syntax)
         self.assertEqual(paneles[0].renderable.code, "+línea\n")
+        self.assertTrue(paneles[0].renderable.line_numbers)
 
     def test_selector_de_agentes_es_tabla_y_acepta_id(self):
         cli = chat_cli.ChatCLI(None)

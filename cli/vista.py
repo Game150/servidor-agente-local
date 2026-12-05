@@ -1,5 +1,7 @@
 """Renderizado de respuestas Markdown."""
 
+from markdown_it import MarkdownIt
+from rich.constrain import Constrain
 from rich.live import Live
 from rich.markdown import Markdown, CodeBlock, TableElement, BlockQuote
 from rich.panel import Panel
@@ -8,6 +10,7 @@ from rich.segment import Segment
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
+
 from cli import tema
 
 
@@ -78,30 +81,70 @@ def mostrar_pie(consola, duracion, tokens):
 
 
 class SalidaMarkdown:
-    """Actualiza Markdown mientras llegan fragmentos del asistente."""
+    """Publica bloques completos y mantiene vivo solamente el bloque actual."""
 
     def __init__(self, consola):
         self._consola = consola
         self.texto = ""
+        self.pendiente = ""
         self.vivo = None
 
     def agregar(self, fragmento):
         self.texto += fragmento
-        if not self._consola.is_terminal:
+        self.pendiente += fragmento
+        completos, self.pendiente = separar_bloques(self.pendiente)
+        if completos:
+            self._detener_vivo()
+            self._imprimir(completos)
+        self._actualizar_vivo()
+
+    def _renderizar(self, texto):
+        return Constrain(MarkdownChat(texto, code_theme=tema.CODIGO), 100)
+
+    def _actualizar_vivo(self):
+        if not self.pendiente or not self._consola.is_terminal or self._consola.no_color:
             return
-        renderizado = MarkdownChat(self.texto, code_theme=tema.CODIGO)
+        renderizado = self._renderizar(self.pendiente)
+        opciones = self._consola.options.update(width=min(self._consola.width, 100))
+        if len(self._consola.render_lines(renderizado, opciones)) >= self._consola.height - 1:
+            self._detener_vivo()
+            return
         if self.vivo is None:
             self.vivo = Live(
                 renderizado, console=self._consola, refresh_per_second=8,
-                vertical_overflow="visible",
+                vertical_overflow="visible", transient=True,
             )
             self.vivo.start()
         else:
             self.vivo.update(renderizado, refresh=True)
 
-    def cerrar(self):
+    def _detener_vivo(self):
         if self.vivo is not None:
             self.vivo.stop()
             self.vivo = None
-        elif self.texto:
-            self._consola.print(MarkdownChat(self.texto, code_theme=tema.CODIGO))
+
+    def _imprimir(self, texto):
+        if texto.strip():
+            self._consola.print(self._renderizar(texto), highlight=False)
+
+    def cerrar(self):
+        self._detener_vivo()
+        self._imprimir(self.pendiente)
+        self.pendiente = ""
+
+
+def separar_bloques(texto):
+    """Un bloque se confirma al comenzar una línea completa del bloque siguiente."""
+    lineas = texto.splitlines(keepends=True)
+    if not lineas:
+        return "", texto
+    tokens = MarkdownIt().enable("table").parse(texto)
+    inicios = [
+        token.map[0] for token in tokens
+        if token.level == 0 and token.nesting >= 0 and token.map is not None
+    ]
+    cortes = [inicio for inicio in inicios[1:] if inicio < len(lineas)]
+    if not cortes:
+        return "", texto
+    corte = sum(len(linea) for linea in lineas[:cortes[-1]])
+    return texto[:corte], texto[corte:]

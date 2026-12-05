@@ -27,16 +27,47 @@ class InterrupcionTests(unittest.TestCase):
         cli.pendiente = True
         return cli
 
-    def test_interrupcion_con_parcial_permite_mantenerlo(self):
-        cli = self.preparar("respuesta parcial")
+    def test_interrupcion_publica_el_bloque_en_curso_sin_duplicarlo(self):
+        lineas = [f"Bloque-{numero:02d} " + "palabra " * 12 for numero in range(25)]
+        bloque_largo = "\n".join(lineas)
+        ultimo = "Último bloque parcial"
+        cli = self.preparar()
+        live_creados = []
+
+        def responder(cuerpo, recibir):
+            recibir(bloque_largo)
+            recibir("\n\n" + ultimo)
+            raise KeyboardInterrupt("interrumpido")
+
+        cli.api.completar_stream.side_effect = responder
         salida = io.StringIO()
-        with patch("chat_cli.console", Console(file=salida)), patch(
+
+        class LiveSimulado:
+            def __init__(self, *args, **kwargs):
+                live_creados.append(kwargs.get("transient"))
+
+            def start(self):
+                pass
+
+            def update(self, *args, **kwargs):
+                pass
+
+            def stop(self):
+                pass
+
+        terminal = Console(file=salida, force_terminal=True, color_system=None, width=80, height=4)
+        with patch("chat_cli.console", terminal), patch(
+            "cli.vista.Live", LiveSimulado,
+        ), patch(
             "chat_cli._preguntar_conservar", return_value=True,
         ) as preguntar:
             cli._enviar_turno()
-        self.assertIn("respuesta parcial", salida.getvalue())
+        for bloque in (f"Bloque-{numero:02d}" for numero in range(25)):
+            self.assertEqual(salida.getvalue().count(bloque), 1)
+        self.assertEqual(salida.getvalue().count(ultimo), 1)
+        self.assertEqual(live_creados, [True])
         self.assertIn("interrumpida", salida.getvalue())
-        self.assertEqual(cli.mensajes[-1], {"role": "assistant", "content": "respuesta parcial"})
+        self.assertEqual(cli.mensajes[-1], {"role": "assistant", "content": bloque_largo + "\n\n" + ultimo})
         self.assertFalse(cli.pendiente)
         preguntar.assert_called_once()
 

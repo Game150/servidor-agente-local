@@ -149,6 +149,12 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     def _error_ui(self, mensaje):
         _error_ui(mensaje)
 
+    def _informacion(self, mensaje):
+        _informacion(mensaje)
+
+    def _exito(self, mensaje):
+        _exito(mensaje)
+
     def _encabezado(self, nombre, estilo):
         _encabezado(nombre, estilo)
 
@@ -156,7 +162,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         self.agentes = self._cargar_agentes()
         self.agente = self._elegir_agente(self.agente_solicitado)
         if self.agente is None:
-            console.print("Inicio cancelado.")
+            _informacion("Inicio cancelado.")
             return
         self._cargar_datos_agente()
         self._actualizar_skills()
@@ -175,10 +181,10 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             except EOFError:
                 try:
                     if self._cmd_exit("") is False:
-                        console.print("\nSesión cerrada.")
+                        _informacion("Sesión cerrada.")
                         return
                 except (EOFError, KeyboardInterrupt):
-                    console.print("\nSesión cerrada.")
+                    _informacion("Sesión cerrada.")
                     return
                 continue
             texto = entrada.strip()
@@ -203,7 +209,10 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
                 complete_while_typing=False,
                 key_bindings=_teclas_entrada(),
                 multiline=True,
-                style=EstiloPrompt.from_dict(tema.PT_ESTILOS),
+                style=(
+                    None if self.simple or "NO_COLOR" in os.environ
+                    else EstiloPrompt.from_dict(tema.PT_ESTILOS)
+                ),
                 placeholder="Escribe un mensaje o / para comandos",
                 color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
             )
@@ -267,7 +276,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             while True:
                 linea = console.input()
                 if linea in ("/cancel", "/cancelar"):
-                    console.print("Mensaje descartado.")
+                    _aviso("Mensaje descartado.")
                     return
                 if linea in ("/end", "/fin"):
                     break
@@ -410,7 +419,7 @@ def main(argv=None):
                     return 0
                 except ErrorAutenticacion as error:
                     _error_ui(str(error))
-                    console.print("Introduce la API key para este servidor; no se guardará.")
+                    _informacion("Introduce la API key para este servidor; no se guardará.")
                     clave = Prompt.ask("API key (Enter cancela)", password=True, default="")
                     if not clave:
                         return 1
@@ -418,11 +427,11 @@ def main(argv=None):
                     _error_ui(str(error))
                     if args.server is not None:
                         return 1
-                    console.print("Elige otro servidor o usa Ctrl+C para salir.")
+                    _informacion("Elige otro servidor o usa Ctrl+C para salir.")
                     servidor = None
                     break
     except (EOFError, KeyboardInterrupt):
-        console.print("\nCLI cancelado.")
+        _informacion("CLI cancelado.")
     return 0
 
 

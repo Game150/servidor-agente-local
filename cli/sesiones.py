@@ -75,7 +75,7 @@ class SesionesCLI:
                        word_wrap=True, line_numbers=True),
                 title=f"Propuesta: {escape(aprobacion['operacion'])} {escape(aprobacion['ruta'])}",
             ))
-            self._consola.print("Revisa el cambio completo y usa /aprobar o /rechazar.")
+            self._informacion("Revisa el cambio completo y usa /aprobar o /rechazar.")
         elif estado == "lista" and mensajes:
             ultimo = mensajes[-1]
             if isinstance(ultimo, dict) and ultimo.get("role") == "assistant" and isinstance(ultimo.get("content"), str):
@@ -141,7 +141,7 @@ class SesionesCLI:
         if not isinstance(datos.get("id"), str):
             raise ErrorCLI("La API devolvió un identificador de sesión inválido.")
         self.sesion_id = datos["id"]
-        self._consola.print(f"Sesión creada: {escape(self.sesion_id)}")
+        self._exito(f"Sesión creada: {escape(self.sesion_id)}")
         self._mostrar_sesion(datos)
 
     def _sesion_listar(self):
@@ -182,7 +182,7 @@ class SesionesCLI:
         self.pendiente = False
         self.compactar = False
         self.sesion_id = identificador
-        self._consola.print(f"Sesión abierta: {escape(identificador)}")
+        self._exito(f"Sesión abierta: {escape(identificador)}")
 
     def _sesion_eliminar(self, identificador):
         if self._confirmar("¿Eliminar permanentemente la sesión guardada?"):
@@ -193,4 +193,4 @@ class SesionesCLI:
                 self.plan = []
                 self.cantidad_mensajes_sesion = 0
                 self.aprobacion_id = None
-            self._consola.print("Sesión eliminada.")
+            self._exito("Sesión eliminada.")

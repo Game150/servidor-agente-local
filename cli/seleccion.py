@@ -144,7 +144,7 @@ class SeleccionCLI:
                     "sí" if skill["habilitada"] else "no",
                 )
             self._consola.print(tabla)
-            self._consola.print("Usa /skills ID para alternar, /skills off para ninguna o /skills reset para usar el agente.")
+            self._informacion("Usa /skills ID para alternar, /skills off para ninguna o /skills reset para usar el agente.")
             if not skills:
                 self._aviso("No hay skills disponibles.")
                 return
@@ -183,7 +183,7 @@ class SeleccionCLI:
             for indice, item in enumerate(workspaces, 1):
                 tabla.add_row(str(indice), Text(item["id"]), Text(item["nombre"]))
             self._consola.print(tabla)
-            self._consola.print("Usa /workspace ID para seleccionar uno.")
+            self._informacion("Usa /workspace ID para seleccionar uno.")
             if not workspaces:
                 self._aviso("No hay workspaces disponibles.")
                 return
@@ -206,7 +206,7 @@ class SeleccionCLI:
             self._aviso("Usa /compactar activar o /compactar desactivar.")
         else:
             self.compactar = argumento == "on"
-            self._consola.print(f"Compactación explícita: {'activada' if self.compactar else 'desactivada'}.")
+            self._exito(f"Compactación explícita: {'activada' if self.compactar else 'desactivada'}.")
             if self.pendiente:
                 self._aviso("El turno sigue pendiente; /retry usará este ajuste tras confirmar.")
 

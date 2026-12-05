@@ -52,6 +52,7 @@ def test_modos_sin_recuadro_dinamico():
             sesion.return_value.prompt.return_value = "hola"
             assert chat_cli.ChatCLI(None, simple=simple)._leer_entrada() == "hola"
         enmarcar.assert_not_called()
+        assert sesion.call_args.kwargs["style"] is None
         texto = consola.file.getvalue()
         assert ("Entrada" in texto) is simple
         assert not any(caracter in texto for caracter in "╭╮╰╯")

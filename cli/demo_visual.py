@@ -39,6 +39,7 @@ def mostrar_demo(simple=False):
     _preparar_salida()
     simple = _modo_simple(simple)
     aplicacion.console.simple = simple
+    aplicacion.console.no_color = simple or "NO_COLOR" in os.environ
     from types import SimpleNamespace
     cli = aplicacion.ChatCLI(SimpleNamespace(base_url="http://localhost:8000"), simple=simple)
     cli.agente = "Asistente"

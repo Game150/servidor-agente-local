@@ -3,6 +3,9 @@
 from rich import box
 from rich.theme import Theme
 
+from pygments.style import Style
+from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String, Text
+
 ACENTO = "bold blue"
 USUARIO = "green"
 ASISTENTE = "bold cyan"
@@ -14,7 +17,25 @@ AVISO = "yellow"
 INFORMACION = "blue"
 EXITO = "green"
 ATENUADO = "dim"
-CODIGO = "monokai"
+
+
+class TemaCodigo(Style):
+    background_color = None
+    styles = {
+        Text: "#808080",
+        Name: "#808080",
+        Keyword: "#0087af bold",
+        String: "#875f00",
+        Comment: "#767676 italic",
+        Number: "#875f00",
+        Operator: "#00875f",
+        Generic.Inserted: "#00875f",
+        Generic.Deleted: "#af0000",
+        Generic.Subheading: "#767676",
+    }
+
+
+CODIGO = TemaCodigo
 BORDE_CODIGO = "dim"
 ENCABEZADO_TABLA = "bold"
 BORDE = box.ROUNDED
@@ -29,7 +50,7 @@ MARCO_SIMPLE = ("+", "+", "+", "+", "-", "|")
 PT_ESTILOS = {"bottom-toolbar": "noreverse", "bottom-toolbar.text": "noreverse fg:ansibrightblack"}
 PT_AYUDA = "fg:ansibrightblack"
 SEPARACION = " · "
-SEPARACION_SIMPLE = " - "
+SEPARACION_SIMPLE = " . "
 TEMA_RICH = Theme({
     "markdown.code": "reverse",
     "markdown.block_quote": ATENUADO,

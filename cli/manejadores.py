@@ -48,7 +48,7 @@ class ManejadoresCLI:
         self.aprobacion_id = None
         self.ultimo_uso = None
         self.ultima_duracion = None
-        self._consola.print("Conversación nueva.")
+        self._exito("Conversación nueva.")
 
     def _cmd_discard(self, argumento):
         if not self.pendiente:
@@ -56,7 +56,7 @@ class ManejadoresCLI:
         elif self._confirmar("¿Descartar el mensaje pendiente? Las skills ya ejecutadas no se deshacen."):
             self.mensajes.pop()
             self.pendiente = False
-            self._consola.print("Turno descartado; se conservó el historial anterior.")
+            self._exito("Turno descartado; se conservó el historial anterior.")
 
     def _cmd_retry(self, argumento):
         if argumento or not self.pendiente:
