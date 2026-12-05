@@ -421,7 +421,9 @@ def main(argv=None):
                 except ErrorAutenticacion as error:
                     _error_ui(str(error))
                     _informacion("Introduce la API key para este servidor; no se guardará.")
-                    clave = Prompt.ask("API key (Enter cancela)", password=True, default="")
+                    clave = Prompt.ask(
+                        "API key (Enter cancela)", password=True, default="", show_default=False,
+                    )
                     if not clave:
                         return 1
                 except (ErrorCLI, httpx.HTTPError) as error:

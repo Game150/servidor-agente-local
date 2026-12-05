@@ -195,7 +195,7 @@ class ClienteAPI:
             with self._http.stream(
                 "POST", self.base_url + "/v1/chat/completions", json=cuerpo,
             ) as respuesta:
-                if respuesta.status_code >= 400:
+                if respuesta.status_code >= 300:
                     respuesta.read()
                     raise ErrorCLI(self._detalle_error(respuesta))
                 if "text/event-stream" not in respuesta.headers.get("content-type", "").lower():
@@ -210,6 +210,11 @@ class ClienteAPI:
 
     @staticmethod
     def _detalle_error(respuesta):
+        if 300 <= respuesta.status_code < 400:
+            destino = respuesta.headers.get("location")
+            if destino:
+                return f"Error HTTP {respuesta.status_code}: el servidor redirige a {destino}. Usa esa URL."
+            return f"Error HTTP {respuesta.status_code}: el servidor redirige sin indicar Location; revisa la URL."
         try:
             datos = respuesta.json()
         except ValueError:

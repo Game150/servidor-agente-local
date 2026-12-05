@@ -9,6 +9,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rich.text import Text
+import httpx
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.styles import Style
@@ -68,6 +69,8 @@ def mostrar_demo(simple=False):
     larga.agregar("\n\n".join(f"Párrafo {n}: una explicación de ejemplo." for n in range(1, 21)))
     larga.cerrar()
     aplicacion._error_ui("Ejemplo de error.")
+    redireccion = httpx.Response(302, headers={"Location": "https://localhost:8000"})
+    aplicacion._error_ui(aplicacion.ClienteAPI._detalle_error(redireccion))
     aplicacion._aviso("Ejemplo de aviso.")
     aplicacion._informacion("Ejemplo de información.")
     aplicacion._exito("Ejemplo de confirmación.")
