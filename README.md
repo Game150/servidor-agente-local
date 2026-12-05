@@ -210,6 +210,8 @@ La demo también acepta `--simple`. Los mensajes, el código, las tablas y los
 avisos usan los mismos componentes en la demo y en el chat; el ancho de lectura
 se limita a 100 columnas y se ajusta al tamaño disponible. La barra de estado
 queda debajo de la entrada.
+`python cli/demo_visual.py --svg demo.svg` exporta la demostración, incluido el
+recuadro de entrada mostrado, como un archivo SVG.
 
 Dentro del CLI, escribe la URL del servidor o acepta la dirección local
 propuesta; después elige un agente de la lista. Si el servidor pide autenticación,

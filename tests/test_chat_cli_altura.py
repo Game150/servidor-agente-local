@@ -27,6 +27,7 @@ def test_marco_limita_altura_con_completador_y_conserva_pegado():
             complete_while_typing=False, validate_while_typing=False, key_bindings=_teclas_entrada(),
         )
         _enmarcar_sesion(sesion, lambda: "agente")
+        assert sesion.reserve_space_for_menu == 0
         dimension = sesion.app.layout.container.children[0].height
         assert dimension().preferred == 3
         sesion.default_buffer.text = "a\nb\nc"

@@ -53,6 +53,7 @@ def _altura_entrada(texto, filas_terminal, columnas_terminal):
 
 def _enmarcar_sesion(sesion, nombre=None):
     """Conserva el control y los menús de PromptSession dentro del marco."""
+    sesion.reserve_space_for_menu = 0
     layout = sesion.app.layout.container
     entrada = layout.children[0].alternative_content
 

@@ -1,6 +1,7 @@
 """Muestra los elementos del chat sin conectarse a un servidor."""
 
 import argparse
+import io
 import os
 import sys
 from pathlib import Path
@@ -31,13 +32,60 @@ def mostrar_entrada(cli, simple):
                 style=Style.from_dict(tema.PT_ESTILOS), key_bindings=_teclas_entrada(),
             )
             _enmarcar_sesion(sesion, lambda: cli.agente)
+            captura = []
+            if aplicacion.console.record:
+                sesion.app.after_render += lambda app: _capturar_marco(app, captura)
             entrada.send_text("\r")
             sesion.prompt("> ", bottom_toolbar=cli._barra_estado)
+            if captura:
+                _registrar_marco(captura[0])
     aplicacion.console.print(Text(cli._barra_estado(), style=tema.ATENUADO))
 
 
-def mostrar_demo(simple=False):
+def _capturar_marco(app, captura):
+    pantalla = app.renderer.last_rendered_screen
+    if captura or pantalla is None:
+        return
+    ancho = min(app.output.get_size().columns, 100)
+    lineas = []
+    for y in range(3):
+        linea = Text()
+        for x in range(ancho):
+            celda = pantalla.data_buffer[y][x]
+            linea.append(celda.char, style=tema.ATENUADO if "placeholder" in celda.style else "")
+        linea.rstrip()
+        lineas.append(linea)
+    captura.append(Text("\n").join(lineas))
+
+
+def _registrar_marco(texto):
+    consola = aplicacion.console
+    original = consola.file
+    try:
+        consola.file = io.StringIO()
+        consola.print(texto)
+    finally:
+        consola.file = original
+
+
+def mostrar_demo(simple=False, svg=None):
     _preparar_salida()
+    anterior = aplicacion.console
+    if svg is not None:
+        aplicacion.console = aplicacion.ConsolaCLI(
+            record=True, theme=tema.TEMA_RICH,
+            no_color="NO_COLOR" in os.environ,
+            force_interactive=False if "NO_COLOR" in os.environ else None,
+        )
+    try:
+        _mostrar_conversacion(simple)
+        if svg is not None:
+            aplicacion.console.save_svg(svg, title="servidor-agente-local")
+    finally:
+        aplicacion.console = anterior
+
+
+def _mostrar_conversacion(simple):
     simple = _modo_simple(simple)
     aplicacion.console.simple = simple
     aplicacion.console.no_color = simple or "NO_COLOR" in os.environ
@@ -87,4 +135,6 @@ def mostrar_demo(simple=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Demo visual del chat sin servidor.")
     parser.add_argument("--simple", action="store_true", help="Usa bordes ASCII.")
-    mostrar_demo(parser.parse_args().simple)
+    parser.add_argument("--svg", metavar="RUTA", help="Guarda la salida Rich de la demo como SVG.")
+    args = parser.parse_args()
+    mostrar_demo(args.simple, args.svg)
