@@ -6,7 +6,7 @@ from rich.theme import Theme
 from pygments.style import Style
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String, Text
 
-ACENTO = "bold blue"
+ACENTO = "bold #1976d2"
 USUARIO = "green"
 ASISTENTE = "bold cyan"
 TITULO = "bold"
@@ -14,7 +14,7 @@ BORDE_USUARIO = "green"
 SEPARADOR = "dim"
 ERROR = "bold red"
 AVISO = "yellow"
-INFORMACION = "blue"
+INFORMACION = "#1976d2"
 EXITO = "green"
 ATENUADO = "dim"
 
@@ -30,7 +30,7 @@ class TemaCodigo(Style):
         Number: "#875f00",
         Operator: "#00875f",
         Generic.Inserted: "#00875f",
-        Generic.Deleted: "#af0000",
+        Generic.Deleted: "#d43b3b",
         Generic.Subheading: "#767676",
     }
 
@@ -41,8 +41,8 @@ ENCABEZADO_TABLA = "bold"
 BORDE = box.ROUNDED
 BORDE_SIMPLE = box.ASCII
 SIMBOLOS = {
-    "error": ("✗", "[x]"), "aviso": ("⚠", "[!]"),
-    "informacion": ("ℹ", "[i]"), "exito": ("✓", "[ok]"),
+    "error": ("✗", "[x]"), "aviso": ("!", "[!]"),
+    "informacion": ("i", "[i]"), "exito": ("✓", "[ok]"),
     "asistente": ("◆", "*"),
 }
 MARCO = ("╭", "╮", "╰", "╯", "─", "│")
