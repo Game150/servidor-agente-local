@@ -4,6 +4,7 @@ import argparse
 import io
 import os
 import sys
+from itertools import groupby
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -28,7 +29,7 @@ def mostrar_entrada(cli, simple):
     else:
         with create_pipe_input() as entrada:
             sesion = PromptSession(
-                input=entrada, multiline=True, placeholder="Escribe un mensaje o / para comandos",
+                input=entrada, multiline=True, placeholder=tema.PT_PLACEHOLDER,
                 style=Style.from_dict(tema.PT_ESTILOS), key_bindings=_teclas_entrada(),
             )
             _enmarcar_sesion(sesion, lambda: cli.agente)
@@ -50,9 +51,9 @@ def _capturar_marco(app, captura):
     lineas = []
     for y in range(3):
         linea = Text()
-        for x in range(ancho):
-            celda = pantalla.data_buffer[y][x]
-            linea.append(celda.char, style=tema.ATENUADO if "placeholder" in celda.style else "")
+        celdas = (pantalla.data_buffer[y][x] for x in range(ancho))
+        for atenuado, grupo in groupby(celdas, key=lambda celda: "placeholder" in celda.style):
+            linea.append("".join(celda.char for celda in grupo), style=tema.ATENUADO if atenuado else "")
         linea.rstrip()
         lineas.append(linea)
     captura.append(Text("\n").join(lineas))
@@ -92,7 +93,8 @@ def _mostrar_conversacion(simple):
     from types import SimpleNamespace
     cli = aplicacion.ChatCLI(SimpleNamespace(base_url="http://localhost:8000"), simple=simple)
     cli.agente = "Asistente"
-    cli.datos_agente = {"skills": ["web"]}
+    cli.datos_agente = {"skills": ["web", "archivos"]}
+    cli.catalogo_skills = {"archivos": {"herramientas": ["archivos_leer"]}}
     cli.workspace_id = "proyecto"
     cli.sesion_id = "ejemplo"
     cli.ultimo_uso = {"total_tokens": 128}

@@ -102,7 +102,10 @@ def _preguntar_conservar():
             return Prompt.ask(pregunta, choices=["m", "d"], default="d").lower() == "m"
         sesion = PromptSession(
             key_bindings=_teclas_decision(),
-            color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+            color_depth=(
+                ColorDepth.DEPTH_1_BIT
+                if "NO_COLOR" in os.environ or getattr(console, "simple", False) else None
+            ),
         )
         return sesion.prompt(pregunta)
     except (EOFError, KeyboardInterrupt):
@@ -215,8 +218,10 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
                     None if self.simple or "NO_COLOR" in os.environ
                     else EstiloPrompt.from_dict(tema.PT_ESTILOS)
                 ),
-                placeholder="Escribe un mensaje o / para comandos",
-                color_depth=ColorDepth.DEPTH_1_BIT if "NO_COLOR" in os.environ else None,
+                placeholder=tema.PT_PLACEHOLDER,
+                color_depth=(
+                    ColorDepth.DEPTH_1_BIT if self.simple or "NO_COLOR" in os.environ else None
+                ),
             )
             if not self.simple and "NO_COLOR" not in os.environ:
                 _enmarcar_sesion(self._sesion_entrada, lambda: self.agente)

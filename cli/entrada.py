@@ -51,6 +51,11 @@ def _altura_entrada(texto, filas_terminal, columnas_terminal):
     return min(lineas, limite)
 
 
+def _ayuda_entrada(columnas_terminal):
+    ancho = max(0, min(columnas_terminal, 100) - 2)
+    return next((texto for texto in tema.AYUDA_ENTRADA if get_cwidth(texto) <= ancho), "")
+
+
 def _enmarcar_sesion(sesion, nombre=None):
     """Conserva el control y los menús de PromptSession dentro del marco."""
     sesion.reserve_space_for_menu = 0
@@ -71,7 +76,7 @@ def _enmarcar_sesion(sesion, nombre=None):
 
     superior_i, superior_d, inferior_i, inferior_d, _, vertical = tema.MARCO
     titulo = (lambda: f" {str(nombre() or 'Asistente')[:30]} ") if nombre else None
-    ayuda = (lambda: " Enter enviar · Alt+Enter nueva línea · Tab completar ") if nombre else None
+    ayuda = (lambda: _ayuda_entrada(sesion.app.output.get_size().columns)) if nombre else None
     def altura():
         tamano = sesion.app.output.get_size()
         return _altura_entrada(sesion.default_buffer.text, tamano.rows, tamano.columns)

@@ -7,16 +7,16 @@ from pygments.style import Style
 from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, String, Text
 
 ACENTO = "bold #1976d2"
-USUARIO = "green"
+USUARIO = "#00875f"
 ASISTENTE = "bold cyan"
 TITULO = "bold"
-BORDE_USUARIO = "green"
-SEPARADOR = "dim"
+BORDE_USUARIO = "#767676"
+SEPARADOR = "#767676"
 ERROR = "bold red"
 AVISO = "yellow"
 INFORMACION = "#1976d2"
 EXITO = "green"
-ATENUADO = "dim"
+ATENUADO = "#767676"
 
 
 class TemaCodigo(Style):
@@ -25,9 +25,9 @@ class TemaCodigo(Style):
         Text: "#808080",
         Name: "#808080",
         Keyword: "#0087af bold",
-        String: "#875f00",
+        String: "#a16a08",
         Comment: "#767676 italic",
-        Number: "#875f00",
+        Number: "#a16a08",
         Operator: "#00875f",
         Generic.Inserted: "#00875f",
         Generic.Deleted: "#d43b3b",
@@ -36,9 +36,9 @@ class TemaCodigo(Style):
 
 
 CODIGO = TemaCodigo
-BORDE_CODIGO = "dim"
+BORDE_CODIGO = ATENUADO
 ENCABEZADO_TABLA = "bold"
-BORDE_TABLA = "dim"
+BORDE_TABLA = ATENUADO
 OPCIONES_TABLA = {
     "box": box.ROUNDED,
     "border_style": BORDE_TABLA,
@@ -56,10 +56,17 @@ MARCO = ("╭", "╮", "╰", "╯", "─", "│")
 MARCO_SIMPLE = ("+", "+", "+", "+", "-", "|")
 PT_ESTILOS = {
     "bottom-toolbar": "noreverse",
-    "bottom-toolbar.text": "noreverse fg:ansibrightblack",
-    "placeholder": "fg:ansibrightblack",
+    "bottom-toolbar.text": f"noreverse fg:{ATENUADO}",
+    "placeholder": f"fg:{ATENUADO}",
 }
-PT_AYUDA = "fg:ansibrightblack"
+PT_AYUDA = f"fg:{ATENUADO}"
+PT_PLACEHOLDER = [("class:placeholder", "Escribe un mensaje o / para comandos")]
+AYUDA_ENTRADA = (
+    " Enter enviar · Alt+Enter nueva línea · Tab completar ",
+    " Enter enviar · Alt+Enter línea · Tab ",
+    " Enter · Alt+Enter · Tab ",
+    " Enter · Tab ",
+)
 SEPARACION = " · "
 SEPARACION_SIMPLE = " . "
 TEMA_RICH = Theme({
