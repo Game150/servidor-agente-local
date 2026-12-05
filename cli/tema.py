@@ -38,6 +38,13 @@ class TemaCodigo(Style):
 CODIGO = TemaCodigo
 BORDE_CODIGO = "dim"
 ENCABEZADO_TABLA = "bold"
+BORDE_TABLA = "dim"
+OPCIONES_TABLA = {
+    "box": box.ROUNDED,
+    "border_style": BORDE_TABLA,
+    "header_style": ENCABEZADO_TABLA,
+    "expand": False,
+}
 BORDE = box.ROUNDED
 BORDE_SIMPLE = box.ASCII
 SIMBOLOS = {

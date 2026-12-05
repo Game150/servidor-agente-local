@@ -106,7 +106,7 @@ class SesionesCLI:
         if not self.plan:
             self._consola.print(Text("Sin plan publicado.", style=tema.ATENUADO))
             return
-        tabla = Table(title="Plan de la tarea")
+        tabla = Table(title="Plan de la tarea", **tema.OPCIONES_TABLA)
         tabla.add_column("Estado")
         tabla.add_column("Paso")
         for paso in self.plan:
@@ -149,7 +149,7 @@ class SesionesCLI:
         sesiones = datos.get("sesiones")
         if not isinstance(sesiones, list):
             raise ErrorCLI("La API devolvió una lista de sesiones inválida.")
-        tabla = Table(title="Sesiones guardadas")
+        tabla = Table(title="Sesiones guardadas", **tema.OPCIONES_TABLA)
         for titulo in ("ID", "Agente", "Estado", "Actualizada"):
             tabla.add_column(titulo)
         for item in sesiones:

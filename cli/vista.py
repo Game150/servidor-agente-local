@@ -27,7 +27,7 @@ class CodigoChat(CodeBlock):
 
 class TablaChat(TableElement):
     def __rich_console__(self, console, options):
-        tabla = Table(box=tema.borde(options.ascii_only), header_style=tema.ENCABEZADO_TABLA)
+        tabla = Table(**{**tema.OPCIONES_TABLA, "box": tema.borde(options.ascii_only)})
         if self.header is not None and self.header.row is not None:
             for columna in self.header.row.cells:
                 tabla.add_column(columna.content.copy())

@@ -49,6 +49,8 @@ def mostrar_demo(simple=False):
     cli.ultimo_uso = {"total_tokens": 128}
 
     cli._mostrar_inicio()
+    cli.agentes = [{"id": "Asistente"}, {"id": "Otro agente"}]
+    cli._mostrar_tabla_agentes()
     aplicacion.mostrar_usuario(aplicacion.console, "¿Cómo organizo una tarea pequeña?")
     aplicacion._encabezado(cli.agente, tema.ASISTENTE)
     salida = aplicacion.SalidaMarkdown()

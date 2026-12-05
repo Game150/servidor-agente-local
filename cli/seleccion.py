@@ -29,13 +29,16 @@ class SeleccionCLI:
             if not any(item["id"] == solicitado for item in self.agentes):
                 raise ErrorCLI(f"No existe el agente '{solicitado}'.")
             return solicitado
-        tabla = Table(title="Agentes", show_header=True, header_style=tema.ASISTENTE)
+        self._mostrar_tabla_agentes()
+        return self._elegir_id(self.agentes, "Agente")
+
+    def _mostrar_tabla_agentes(self):
+        tabla = Table(title="Agentes", **tema.OPCIONES_TABLA)
         tabla.add_column("#", style=tema.USUARIO)
         tabla.add_column("ID")
         for indice, item in enumerate(self.agentes, 1):
             tabla.add_row(str(indice), Text(item["id"]))
         self._consola.print(tabla)
-        return self._elegir_id(self.agentes, "Agente")
 
     def _cargar_datos_agente(self, agente=None):
         identificador = agente if agente is not None else self.agente
@@ -128,7 +131,7 @@ class SeleccionCLI:
     def _comando_skills(self, argumento):
         self._actualizar_skills()
         if not argumento:
-            tabla = Table(title="Skills (máximo dos en una solicitud)", header_style=tema.ASISTENTE)
+            tabla = Table(title="Skills (máximo dos en una solicitud)", **tema.OPCIONES_TABLA)
             tabla.add_column("#", style=tema.USUARIO)
             tabla.add_column("Estado")
             tabla.add_column("ID")
@@ -176,7 +179,7 @@ class SeleccionCLI:
             raise ErrorCLI("La API devolvió un catálogo de workspaces inválido.")
         self.workspaces = workspaces
         if not argumento:
-            tabla = Table(title="Workspaces", header_style=tema.ASISTENTE)
+            tabla = Table(title="Workspaces", **tema.OPCIONES_TABLA)
             tabla.add_column("#", style=tema.USUARIO)
             tabla.add_column("ID")
             tabla.add_column("Nombre")
@@ -211,7 +214,7 @@ class SeleccionCLI:
                 self._aviso("El turno sigue pendiente; /retry usará este ajuste tras confirmar.")
 
     def _mostrar_estado(self):
-        tabla = Table(title="Estado de la sesión", show_header=False)
+        tabla = Table(title="Estado de la sesión", show_header=False, **tema.OPCIONES_TABLA)
         tabla.add_column("Campo", style=tema.ACENTO)
         tabla.add_column("Valor")
         tabla.add_row("API", Text(self.api.base_url))
