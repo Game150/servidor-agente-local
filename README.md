@@ -225,11 +225,24 @@ definida en el entorno. Una clave del entorno solo se envía al servidor
 predeterminado o al indicado explícitamente con `--server`; si eliges otra URL,
 se solicita una clave cuando sea necesaria. Una conexión HTTP sin TLS no cifra
 la clave ni los mensajes; usa solo redes confiables o HTTPS. `/agent` permite
-cambiar de agente después; `--agent ID` es opcional y omite el selector. El cliente muestra
+cambiar de agente después; `--agent ID` es opcional y omite el selector. Al iniciar se
+activan las skills habilitadas en el servidor; `--skill ID` permite elegirlas
+explícitamente y se puede repetir. El cliente muestra
 y alterna skills habilitadas con `/skills`, y selecciona un workspace mediante
 `/workspace`. Sin ID, los menús de agente, skills y workspace permiten elegir
 por número o ID, o cancelar con Enter, `/cancelar` o `/cancel`. También se pueden usar los
 alias en español `/agente`, `/habilidades` y `/espacio`.
+El modo inicial es `agente`; usa `/modo planificacion` o `/modo agente` para
+cambiarlo. Ambos permiten buscar en archivos, consultar la web y usar memoria
+cuando esas skills estén activas; solo se guarda memoria cuando se solicita.
+Planificación no ofrece herramientas de edición. En agente, la creación y edición
+de archivos requieren una sesión persistente y la aprobación explícita del usuario.
+No se ejecutan comandos ni pruebas automáticamente.
+
+El workspace es opcional para conversar. Sin uno, las herramientas de archivos no
+están disponibles y el agente debe pedir su selección cuando las necesite. Si
+se necesita trabajar con archivos en una sesión, selecciona el workspace antes
+de crearla: no se puede cambiar durante esa sesión.
 `/compact on` o `/compactar activar` solicita compactación; está desactivada por defecto.
 `/retry` requiere confirmación porque una repetición puede ejecutar de nuevo
 skills. Mientras haya un turno pendiente se pueden ajustar skills, workspace y
@@ -265,11 +278,12 @@ demanda. No se incluyen adjuntos de imágenes.
 ### Sesiones persistentes
 
 Las sesiones son optativas y requieren que el servidor tenga `API_KEY`
-configurada. Selecciona agente, skills y workspace antes de usar `/sesion crear`
-en una conversación vacía. Usa `/sesion listar` y `/sesion abrir ID` para
+configurada. Selecciona agente, modo, skills y, si lo necesitas, workspace antes
+de usar `/sesion crear` en una conversación vacía. Usa `/sesion listar` y `/sesion abrir ID` para
 retomarla, `/plan` para consultar su plan y `/sesion eliminar ID` para borrarla
 tras confirmar. `/nuevo` abandona la sesión activa sin borrar la copia guardada.
-El agente, las skills y el workspace de una sesión no se cambian desde el CLI.
+El agente, el modo, las skills y el workspace de una sesión no se cambian desde
+el CLI; usa `/nuevo` para elegir otro modo antes de crear una nueva sesión.
 
 En una sesión, el agente dispone de herramientas para publicar un plan y
 preguntar al usuario. Cuando pregunta mediante la herramienta, la sesión queda
@@ -291,7 +305,7 @@ otra tarea; una sesión interrumpida puede consultarse o eliminarse.
 
 ### Creación y edición con aprobación
 
-En un servidor POSIX compatible (por ejemplo Linux), una sesión con la skill
+En Windows o un servidor POSIX compatible (por ejemplo Linux), una sesión con la skill
 `archivos` activa y un workspace seleccionado puede proponer crear un archivo
 UTF-8 o reemplazar una coincidencia exacta y única en uno existente. Las
 carpetas de destino deben existir; no se crean carpetas, no se borran archivos
@@ -306,14 +320,19 @@ recibe el resultado y continúa. Si el archivo o la carpeta cambian entre la
 vista previa y la aprobación, la operación falla sin aplicarse; una ejecución
 interrumpida no se repite automáticamente. No modifiques archivos al mismo
 tiempo que se está aplicando una aprobación: las ediciones del agente se
-coordinan entre sí, pero otras aplicaciones no usan ese bloqueo y podrían
-escribir entre la última comprobación y el reemplazo.
+coordinan entre sí en el mismo servidor, pero otras aplicaciones o servidores
+no usan necesariamente ese bloqueo y podrían escribir entre la última
+comprobación y el reemplazo.
 
 No se aceptan rutas absolutas, rutas que escapen del workspace, enlaces
 simbólicos ni carpetas excluidas como `.git`, entornos virtuales y
-`node_modules`. El reemplazo de un archivo es atómico y conserva los permisos
-Unix, pero puede cambiar su inodo, propietario, ACL o atributos extendidos.
-En Windows la escritura se rechaza explícitamente; la lectura sigue disponible.
+`node_modules`. En Windows también se rechazan junctions, otros puntos de
+reanálisis, nombres reservados y flujos alternativos. El reemplazo es atómico.
+En POSIX conserva los permisos Unix, pero puede cambiar el inodo, propietario,
+ACL o atributos extendidos. En Windows conserva propietario, grupo y DACL de
+un archivo editado; otros atributos, flujos alternativos o auditorías pueden
+perderse. Si el sistema de archivos o los permisos no permiten aplicar estas
+protecciones, se rechaza el cambio.
 El historial y la vista previa se guardan en la base de sesiones, por lo que
 pueden contener contenido sensible. La misma API key autoriza consultar y
 aprobar propuestas desde cualquier cliente autorizado.
@@ -403,6 +422,11 @@ sintético al finalizar la generación: no hay streaming real de tokens. Si una
 respuesta del modelo mezcla llamadas internas y del cliente en un mismo lote,
 se rechaza con `502` sin ejecutar ninguna de ellas.
 
+El campo opcional `modo` acepta `agente` o `planificacion`. Sin workspace,
+estos modos no ofrecen herramientas de archivos. Planificación solo admite
+las herramientas de lectura, web y memoria reconocidas; no ofrece edición.
+Si se omite `modo`, se conserva el comportamiento anterior de la API.
+
 La compactación es opt-in mediante `compactar_contexto: true`. Requiere
 `motor.ctx_size` en el YAML; el contexto por ranura se calcula como
 `ctx_size // parallel`. Si el historial supera el umbral
@@ -442,7 +466,7 @@ cargan modelos ni ejecutan inferencia.
 
 | Método y ruta | Descripción |
 | --- | --- |
-| `POST /agent/sessions` | Crea una sesión con `agente` y opcionalmente `skills` y `workspace_id`. |
+| `POST /agent/sessions` | Crea una sesión con `agente` y opcionalmente `skills`, `workspace_id` y `modo` (`agente` o `planificacion`). |
 | `GET /agent/sessions` | Lista hasta 100 sesiones recientes. |
 | `GET /agent/sessions/{id}` | Consulta estado, mensajes, plan y pregunta pendiente. |
 | `POST /agent/sessions/{id}/turn` | Envía `{ "mensaje": "..." }` o responde una pregunta pendiente. |
@@ -482,7 +506,9 @@ un nombre y una ruta (relativa a ese YAML o absoluta); el cliente selecciona el
 `workspace_id` en cada petición de chat. El modelo solo recibe el nombre/id y
 opera con rutas relativas; nunca elige una raíz arbitraria. `GET /agent/workspaces`
 lista ids y nombres sin exponer las rutas físicas. El listado se limita a 200
-entradas y la lectura a texto UTF-8 de 128 KiB y 500 líneas. Las rutas absolutas
+entradas y la lectura a texto UTF-8 de 128 KiB y 500 líneas por llamada.
+`archivos_leer` devuelve `total_lineas` y `truncado`, que indica si quedan
+líneas después del rango leído; pueden solicitarse en otra llamada. Las rutas absolutas
 y los enlaces que salen del workspace seleccionado se rechazan. Las herramientas
 de `archivos` requieren `API_KEY`. Activa `archivos` en `skills` dentro del YAML
 de un agente, o solicítala con `"skills": ["archivos"]` en una petición de chat
@@ -493,11 +519,15 @@ realizada si no se ejecutó la herramienta correspondiente. Ninguna
 skill ejecuta shell ni código arbitrario. Las preferencias de habilitación se
 guardan en SQLite. Protege el API con `API_KEY` antes de habilitarlo en una red
 compartida. El log de consola registra las herramientas ejecutadas correctamente
-y los fallos esperados con el agente, la skill y el nombre de la herramienta, sin
+y los fallos esperados con el agente, la skill, el nombre de la herramienta,
+el estado y una categoría de error, sin
 incluir argumentos ni resultados. `archivos_glob` explora hasta 5.000 entradas y
 devuelve hasta 200 rutas por patrón. `archivos_buscar` busca texto literal
 (insensible a mayúsculas por defecto), hasta 500 archivos, 256 KiB por archivo,
-16 MiB por búsqueda y 100 coincidencias, con fragmentos de hasta 240 caracteres.
+16 MiB por búsqueda y 100 coincidencias, con fragmentos de hasta 240 caracteres
+centrados cerca del inicio de la coincidencia. Los patrones glob de estas
+búsquedas se interpretan con respecto a la carpeta indicada en `ruta`, cuya
+opción predeterminada es la raíz del workspace.
 Las tres evitan enlaces simbólicos y excluyen `.git`, entornos virtuales,
 `node_modules` y `__pycache__`; las búsquedas informan cuántos archivos omitieron.
 `archivos_grep` busca líneas con expresiones regulares (sensible a mayúsculas por
@@ -505,6 +535,11 @@ defecto), con patrón máximo de 256 caracteres, un presupuesto de 2 segundos,
 los mismos límites de exploración y hasta 100 coincidencias. Usa el motor
 `regex`, que aplica timeout a cada búsqueda; los resultados indican si el límite
 de tiempo se agotó.
+
+Los argumentos inválidos de herramientas internas y de interacción de sesión
+se devuelven al modelo para que pueda corregirlos, sujetos a los límites de
+rondas existentes. Los argumentos JSON malformados no se ejecutan; las
+propuestas de edición siguen requiriendo aprobación.
 
 La skill `web` ofrece `web_search` y `web_fetch`. Para buscar, configura
 `searxng_url` en [`config/skills/web.yaml`](config/skills/web.yaml) con la URL

@@ -19,6 +19,7 @@ COMANDOS = (
     Comando("/discard", ("/descartar",), "Descarta el turno pendiente.", "", "_cmd_discard"),
     Comando("/retry", ("/reintentar",), "Reintenta el turno pendiente.", "", "_cmd_retry"),
     Comando("/agent", ("/agente",), "Elige un agente.", "[ID]", "_cmd_agent"),
+    Comando("/mode", ("/modo",), "Elige el modo de trabajo.", "agente|planificacion", "_cmd_mode"),
     Comando("/paste", ("/pegar",), "Escribe un mensaje multilínea.", "", "_cmd_paste"),
     Comando("/skills", ("/habilidades",), "Alterna skills o usa off/reset.", "[ID|off|reset]", "_cmd_skills"),
     Comando("/workspace", ("/espacio",), "Elige un workspace.", "[ID]", "_cmd_workspace"),

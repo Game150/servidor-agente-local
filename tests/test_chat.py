@@ -108,6 +108,23 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         )
         motor.reservar.assert_not_awaited()
 
+    async def test_chat_acepta_tres_skills_y_valida_modo(self):
+        completar = AsyncMock(return_value=(200, {"ok": True}))
+        cuerpo = {
+            "model": "agente", "messages": [{"role": "user", "content": "hola"}],
+            "skills": ["archivos", "web", "memoria"], "modo": "planificacion",
+        }
+        with patch("app.rutas.chat.chat.completar_chat", completar):
+            enviados, _ = await self.solicitud(cuerpo, httpx.Response(200))
+            self.assertEqual(enviados[0]["status"], 200)
+            solicitud = completar.await_args.args[0]
+            self.assertEqual(solicitud.skills_solicitadas, cuerpo["skills"])
+            self.assertEqual(solicitud.modo, "planificacion")
+            completar.reset_mock()
+            enviados, _ = await self.solicitud({**cuerpo, "modo": "otro"}, httpx.Response(200))
+            self.assertEqual(enviados[0]["status"], 400)
+            completar.assert_not_awaited()
+
     async def test_skill_archivos_glob_exige_workspace_antes_de_reservar_motor(self):
         herramienta = {
             "type": "function",
@@ -441,6 +458,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "ruta": "nota.txt", "linea_inicio": 1,
                     "linea_fin": 1, "contenido": "contenido temporal.",
+                    "total_lineas": 1, "truncado": False,
                 },
             )
             motor.liberar.assert_awaited_once()

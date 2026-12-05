@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -29,6 +30,95 @@ def respuesta_llamadas(llamadas):
 
 
 class SkillsChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_argumentos_internos_invalidos_permiten_corregir_sin_ejecutar(self):
+        for argumentos in ("{dato_privado", "[]", None):
+            with self.subTest(argumentos=argumentos):
+                llamada_invalida = llamada("interna", "i")
+                llamada_invalida["function"]["arguments"] = argumentos
+                motor = AsyncMock()
+                motor.enviar.side_effect = [
+                    respuesta_llamadas([llamada_invalida]),
+                    respuesta_llamadas([llamada("interna", "j")]),
+                    httpx.Response(200, json={"choices": [{
+                        "finish_reason": "stop", "message": {"content": "listo"},
+                    }]}),
+                ]
+                ejecutar = AsyncMock(return_value={"resultado": "ok"})
+                registrar = AsyncMock()
+                payload = {"messages": []}
+                with patch("app.servicios.chat.motor", motor), patch(
+                    "app.servicios.chat.servicio_skills.obtener",
+                    return_value={"herramientas": ["interna"]},
+                ), patch("app.servicios.chat.servicio_skills.ejecutar", ejecutar), self.assertLogs(
+                    "servidor", level="WARNING",
+                ) as registros:
+                    _, datos = await chat._completar_con_herramientas(
+                        None, payload, {"interna"}, ["skill"], "agente",
+                        MetricasChat(), None, registrar_herramienta=registrar,
+                    )
+                self.assertEqual(datos["choices"][0]["message"]["content"], "listo")
+                self.assertIn("error", json.loads(payload["messages"][1]["content"]))
+                self.assertEqual(registrar.await_count, 4)
+                ejecutar.assert_awaited_once()
+                self.assertNotIn("dato_privado", " ".join(registros.output))
+
+    async def test_argumentos_ausentes_de_skill_generan_error_de_herramienta(self):
+        llamada_invalida = llamada("interna", "i")
+        del llamada_invalida["function"]["arguments"]
+        with patch("app.servicios.chat.servicio_skills.obtener", return_value={"herramientas": ["interna"]}), patch(
+            "app.servicios.chat.servicio_skills.ejecutar", new_callable=AsyncMock,
+        ) as ejecutar:
+            resultado = await chat._ejecutar_llamada(llamada_invalida, ["skill"], "agente", None)
+        self.assertIn("error", json.loads(resultado["content"]))
+        ejecutar.assert_not_awaited()
+
+    async def test_workspace_activo_indica_como_listar_raiz(self):
+        agente = Agente("agente", Path("modelo.gguf"), {})
+        herramienta = {"type": "function", "function": {"name": "archivos_listar"}}
+        with patch("app.servicios.chat.servicio_skills.preparar", return_value=("", [herramienta])), patch(
+            "app.servicios.chat.servicio_skills.resolver_workspace",
+            return_value=SimpleNamespace(nombre="Proyecto Alfa", id="alfa"),
+        ), patch("app.servicios.chat.config_general.API_KEY", "clave"):
+            _, instrucciones, _ = chat._preparar_skills(chat.SolicitudChat(
+                "agente", [{"role": "user", "content": "Lista el workspace"}], False,
+                skills_solicitadas=["archivos"], workspace_id="alfa", modo="agente",
+            ), agente)
+        self.assertIn("workspace ya está seleccionado", instrucciones)
+        self.assertIn("archivos_listar sin ruta o con ruta '.'", instrucciones)
+        self.assertIn("no significa que el workspace seleccionado no exista", instrucciones)
+
+    async def test_modo_sin_workspace_conserva_web_y_memoria_y_oculta_archivos(self):
+        agente = Agente("agente", Path("modelo.gguf"), {})
+        catalogo = ConfiguracionChat(Path("llama-server"), 8080, 5, (agente,))
+        nombres = ["archivos_leer", "web_search", "memoria_guardar"]
+        herramientas = [{"type": "function", "function": {"name": nombre}} for nombre in nombres]
+        with patch("app.servicios.chat.cargar_catalogo", return_value=catalogo), patch(
+            "app.servicios.chat.servicio_skills.preparar", return_value=("Instrucciones.", herramientas),
+        ):
+            preparado = chat._preparar(chat.SolicitudChat(
+                "agente", [{"role": "user", "content": "Investiga"}], False,
+                skills_solicitadas=["archivos", "web", "memoria"], modo="planificacion",
+            ))
+        self.assertEqual(preparado.nombres_skill, {"web_search", "memoria_guardar"})
+        self.assertIn("pide al usuario que seleccione un workspace", preparado.historial[0]["content"])
+        self.assertIn("solo si el usuario lo solicita", preparado.historial[0]["content"])
+
+    async def test_planificacion_rechaza_herramientas_de_modificacion(self):
+        agente = Agente("agente", Path("modelo.gguf"), {})
+        catalogo = ConfiguracionChat(Path("llama-server"), 8080, 5, (agente,))
+        herramienta = {"type": "function", "function": {
+            "name": "archivos_editar", "parameters": {"type": "object"},
+        }}
+        with patch("app.servicios.chat.cargar_catalogo", return_value=catalogo), patch(
+            "app.servicios.chat.servicio_skills.preparar", return_value=("", [herramienta]),
+        ):
+            with self.assertRaises(chat.ErrorChat) as fallo:
+                chat._preparar(chat.SolicitudChat(
+                    "agente", [{"role": "user", "content": "Planifica"}], False,
+                    skills_solicitadas=["archivos"], modo="planificacion", workspace_id="proyecto",
+                ))
+        self.assertEqual(fallo.exception.estado, 403)
+
     async def test_solicitud_dataclass_libera_flujo_sin_consumir_aunque_fallen_metricas(self):
         agente = Agente("agente", Path("modelo.gguf"), {})
         catalogo = ConfiguracionChat(Path("llama-server"), 8080, 5, (agente,))

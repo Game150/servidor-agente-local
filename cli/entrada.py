@@ -143,6 +143,8 @@ class CompletadorCLI(Completer):
     def _argumentos(self, comando):
         if comando == "/agent":
             return [item["id"] for item in self.cli.agentes]
+        if comando == "/mode":
+            return ["agente", "planificacion"]
         if comando == "/skills":
             return [*self.cli.catalogo_skills, "off", "reset"]
         if comando == "/workspace":

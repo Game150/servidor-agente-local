@@ -27,9 +27,10 @@ from app.servicios import workspaces
 class ErrorSkill(Exception):
     """Error de catálogo, autorización o ejecución de una skill."""
 
-    def __init__(self, mensaje: str, estado: int = 400):
+    def __init__(self, mensaje: str, estado: int = 400, *, codigo: str = "error_skill"):
         super().__init__(mensaje)
         self.estado = estado
+        self.codigo = codigo
 
 
 _ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -42,7 +43,13 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "ruta": {"type": "string", "description": "Ruta relativa; por defecto, la raíz permitida."},
+                    "ruta": {
+                        "type": "string",
+                        "description": (
+                            "Ruta relativa dentro del workspace ya seleccionado. Para listar su raíz, "
+                            "omite ruta o usa '.'. No incluyas el nombre o ID para identificar el workspace."
+                        ),
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -56,9 +63,12 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "ruta": {"type": "string"},
+                    "ruta": {"type": "string", "description": "Ruta del archivo relativa al workspace seleccionado."},
                     "linea_inicio": {"type": "integer", "minimum": 1},
-                    "linea_fin": {"type": "integer", "minimum": 1},
+                    "linea_fin": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Línea final inclusiva; el rango puede tener como máximo 500 líneas.",
+                    },
                 },
                 "required": ["ruta"],
                 "additionalProperties": False,
@@ -74,7 +84,7 @@ _HERRAMIENTAS = {
                 "type": "object",
                 "properties": {
                     "patron": {"type": "string", "description": "Patrón, por ejemplo **/*.py."},
-                    "ruta": {"type": "string", "description": "Subdirectorio relativo opcional."},
+                    "ruta": {"type": "string", "description": "Subdirectorio relativo; omítelo o usa '.' para la raíz."},
                     "limite": {"type": "integer", "minimum": 1, "maximum": 200},
                 },
                 "required": ["patron"],
@@ -90,9 +100,9 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {"type": "string", "description": "Texto literal a buscar."},
-                    "ruta": {"type": "string", "description": "Subdirectorio relativo opcional."},
-                    "patron": {"type": "string", "description": "Filtro glob de rutas opcional."},
+                    "consulta": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Texto literal a buscar."},
+                    "ruta": {"type": "string", "description": "Subdirectorio relativo; omítelo o usa '.' para la raíz."},
+                    "patron": {"type": "string", "description": "Filtro glob relativo al subdirectorio indicado por ruta."},
                     "sensible_a_mayusculas": {"type": "boolean"},
                     "limite": {"type": "integer", "minimum": 1, "maximum": 100},
                 },
@@ -110,8 +120,8 @@ _HERRAMIENTAS = {
                 "type": "object",
                 "properties": {
                     "expresion": {"type": "string", "description": "Expresión regular de hasta 256 caracteres."},
-                    "ruta": {"type": "string", "description": "Subdirectorio relativo opcional."},
-                    "filtro_glob": {"type": "string", "description": "Filtro glob de rutas opcional."},
+                    "ruta": {"type": "string", "description": "Subdirectorio relativo; omítelo o usa '.' para la raíz."},
+                    "filtro_glob": {"type": "string", "description": "Filtro glob relativo al subdirectorio indicado por ruta."},
                     "sensible_a_mayusculas": {"type": "boolean"},
                     "limite": {"type": "integer", "minimum": 1, "maximum": 100},
                 },
@@ -143,7 +153,7 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {"type": "string", "description": "Consulta de búsqueda, sin datos privados."},
+                    "consulta": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Consulta de búsqueda, sin datos privados."},
                     "limite": {"type": "integer", "minimum": 1, "maximum": 10},
                 },
                 "required": ["consulta"],
@@ -159,9 +169,9 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "consulta": {"type": "string"},
+                    "consulta": {"type": "string", "minLength": 1, "maxLength": 500},
                     "tipo": {"type": "string", "enum": ["corto", "largo"]},
-                    "limite": {"type": "integer"},
+                    "limite": {"type": "integer", "minimum": 1, "maximum": 50},
                 },
                 "required": ["consulta"],
                 "additionalProperties": False,
@@ -176,7 +186,7 @@ _HERRAMIENTAS = {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "contenido": {"type": "string"},
+                    "contenido": {"type": "string", "minLength": 1, "maxLength": 20000},
                     "tipo": {"type": "string", "enum": ["corto", "largo"]},
                     "metadatos": {"type": "object"},
                 },
@@ -624,42 +634,65 @@ def resolver_workspace(identificador):
     try:
         return workspaces.resolver(identificador)
     except workspaces.ErrorWorkspace as fallo:
-        raise ErrorSkill(str(fallo), fallo.estado) from fallo
+        codigo = "workspace_no_encontrado" if fallo.estado == 404 else "workspace_no_disponible"
+        raise ErrorSkill(str(fallo), fallo.estado, codigo=codigo) from fallo
 
 
 def _resolver_ruta_archivo(ruta, workspace_id):
     """Resuelve una ruta relativa dentro del workspace seleccionado."""
     if not isinstance(ruta, str) or not ruta.strip() or "\x00" in ruta:
-        raise ErrorSkill("ruta debe ser un texto no vacío.")
-    try:
-        raiz = workspaces.resolver(workspace_id).ruta
-    except workspaces.ErrorWorkspace as fallo:
-        raise ErrorSkill(str(fallo), fallo.estado) from fallo
+        raise ErrorSkill("ruta debe ser un texto no vacío.", codigo="ruta_invalida")
+    raiz = resolver_workspace(workspace_id).ruta
+    windows = PureWindowsPath(ruta)
+    if windows.is_absolute() or windows.drive:
+        raise ErrorSkill(
+            "La ruta debe ser relativa y no puede salir del directorio permitido.",
+            403, codigo="ruta_fuera_workspace",
+        )
     relativa = RutaPortable.convertir(ruta)
     if (
-        relativa.is_absolute() or PureWindowsPath(ruta).is_absolute()
-        or PureWindowsPath(ruta).drive or ".." in relativa.parts
+        relativa.is_absolute() or ".." in relativa.parts
     ):
-        raise ErrorSkill("La ruta debe ser relativa y no puede salir del directorio permitido.", 403)
+        raise ErrorSkill(
+            "La ruta debe ser relativa y no puede salir del directorio permitido.",
+            403, codigo="ruta_fuera_workspace",
+        )
     try:
         destino = (raiz / relativa).resolve(strict=True)
         destino.relative_to(raiz)
     except FileNotFoundError as fallo:
-        raise ErrorSkill("No existe la ruta solicitada.", 404) from fallo
+        raise ErrorSkill(
+            "La ruta relativa solicitada no existe dentro del workspace seleccionado.",
+            404, codigo="ruta_no_encontrada",
+        ) from fallo
     except ValueError as fallo:
-        raise ErrorSkill("La ruta solicitada está fuera del directorio permitido.", 403) from fallo
+        raise ErrorSkill(
+            "La ruta solicitada está fuera del directorio permitido.", 403, codigo="ruta_fuera_workspace",
+        ) from fallo
     except (OSError, RuntimeError) as fallo:
         logger.exception("No se pudo resolver una ruta para las herramientas de archivos.")
-        raise ErrorSkill("No se pudo acceder al directorio permitido.", 503) from fallo
+        raise ErrorSkill("No se pudo acceder al directorio permitido.", 503, codigo="ruta_no_accesible") from fallo
     return raiz, destino
 
 
 def _listar_archivos(argumentos, workspace_id):
     if set(argumentos) - {"ruta"}:
-        raise ErrorSkill("Argumentos inválidos para archivos_listar.")
-    _, directorio = _resolver_ruta_archivo(argumentos.get("ruta", "."), workspace_id)
+        raise ErrorSkill(
+            "archivos_listar solo admite ruta relativa opcional; omítela para listar la raíz.",
+            codigo="argumentos_invalidos",
+        )
+    try:
+        _, directorio = _resolver_ruta_archivo(argumentos.get("ruta", "."), workspace_id)
+    except ErrorSkill as fallo:
+        if fallo.codigo not in ("ruta_no_encontrada", "ruta_invalida"):
+            raise
+        raise ErrorSkill(
+            f"{fallo} Para listar la raíz, usa archivos_listar sin ruta o con ruta '.'. "
+            "No uses el nombre ni el ID del workspace para indicar su raíz.",
+            fallo.estado, codigo=fallo.codigo,
+        ) from fallo
     if not directorio.is_dir():
-        raise ErrorSkill("La ruta solicitada no es una carpeta.", 400)
+        raise ErrorSkill("La ruta solicitada no es una carpeta.", 400, codigo="ruta_no_es_directorio")
     try:
         with os.scandir(directorio) as entradas:
             seleccionadas = []
@@ -679,7 +712,7 @@ def _listar_archivos(argumentos, workspace_id):
                 seleccionadas.append({"nombre": entrada.name, "tipo": tipo})
     except OSError as fallo:
         logger.exception("No se pudo listar la carpeta solicitada.")
-        raise ErrorSkill("No se pudo listar la carpeta.", 503) from fallo
+        raise ErrorSkill("No se pudo listar la carpeta.", 503, codigo="carpeta_no_accesible") from fallo
     seleccionadas.sort(key=lambda entrada: entrada["nombre"].casefold())
     return {"ruta": argumentos.get("ruta", "."), "entradas": seleccionadas, "truncado": truncado}
 
@@ -693,7 +726,7 @@ def _leer_archivo(argumentos, workspace_id):
         type(inicio) is not int or inicio < 1
         or fin is not None and (type(fin) is not int or fin < inicio or fin - inicio + 1 > _MAX_LINEAS_LECTURA)
     ):
-        raise ErrorSkill("Rango de líneas inválido.")
+        raise ErrorSkill("Rango de líneas inválido: usa enteros desde 1 y como máximo 500 líneas por llamada.")
     _, archivo = _resolver_ruta_archivo(argumentos.get("ruta"), workspace_id)
     if not archivo.is_file():
         raise ErrorSkill("La ruta solicitada no es un archivo regular.", 400)
@@ -719,6 +752,8 @@ def _leer_archivo(argumentos, workspace_id):
         "linea_inicio": inicio,
         "linea_fin": inicio + len(seleccion) - 1,
         "contenido": "".join(seleccion),
+        "total_lineas": len(lineas),
+        "truncado": limite_fin < len(lineas),
     }
 
 
@@ -854,6 +889,13 @@ def _archivos_para_busqueda(raiz, directorio, filtro_glob):
     return archivos, truncado
 
 
+def _fragmento_busqueda(linea, indice):
+    inicio = max(0, indice - _MAX_FRAGMENTO_BUSQUEDA // 3)
+    fin = min(len(linea), inicio + _MAX_FRAGMENTO_BUSQUEDA)
+    inicio = max(0, fin - _MAX_FRAGMENTO_BUSQUEDA)
+    return ("..." if inicio else "") + linea[inicio:fin] + ("..." if fin < len(linea) else "")
+
+
 def _buscar_texto(argumentos, workspace_id):
     permitidos = {
         "consulta", "ruta", "patron", "sensible_a_mayusculas", "limite",
@@ -908,15 +950,21 @@ def _buscar_texto(argumentos, workspace_id):
         revisados += 1
         for numero, linea in enumerate(texto.splitlines(), 1):
             comparable = linea if sensible else linea.casefold()
-            if consulta_comparable not in comparable:
+            posicion = comparable.find(consulta_comparable)
+            if posicion < 0:
                 continue
             if len(resultados) == limite:
                 truncado = True
                 mas_resultados = True
                 break
-            fragmento = linea[:_MAX_FRAGMENTO_BUSQUEDA]
-            if len(linea) > _MAX_FRAGMENTO_BUSQUEDA:
-                fragmento += "..."
+            indice = posicion
+            if not sensible and len(linea) > _MAX_FRAGMENTO_BUSQUEDA:
+                longitud = 0
+                for indice, caracter in enumerate(linea):
+                    longitud += len(caracter.casefold())
+                    if longitud > posicion:
+                        break
+            fragmento = _fragmento_busqueda(linea, indice)
             resultados.append({
                 "ruta": archivo.relative_to(raiz).as_posix(),
                 "linea": numero,
@@ -1012,9 +1060,7 @@ def _archivos_grep(argumentos, workspace_id):
                 truncado = True
                 mas_resultados = True
                 break
-            fragmento = linea[:_MAX_FRAGMENTO_BUSQUEDA]
-            if len(linea) > _MAX_FRAGMENTO_BUSQUEDA:
-                fragmento += "..."
+            fragmento = _fragmento_busqueda(linea, coincidencia.start())
             resultados.append({
                 "ruta": archivo.relative_to(raiz).as_posix(),
                 "linea": numero,

@@ -262,7 +262,7 @@ def cargar_configuracion() -> ConfiguracionChat:
         if isinstance(skills, str):
             skills = [skills]
         if (
-            not isinstance(skills, list) or len(skills) > 20
+            not isinstance(skills, list)
             or any(
                 not isinstance(skill, str) or not skill.strip()
                 or skill != skill.strip() or len(skill) > 64

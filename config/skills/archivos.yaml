@@ -4,10 +4,15 @@ descripcion: Lista archivos y lee texto del directorio permitido.
 instrucciones: >
   Usa archivos_listar y archivos_glob para explorar el proyecto, archivos_buscar
   para encontrar texto literal y archivos_grep para patrones regulares. Usa
-  archivos_leer para consultar archivos de texto. La búsqueda literal no
+  archivos_leer para consultar archivos de texto: total_lineas indica el tamaño
+  en líneas y truncado indica que quedan líneas posteriores; solicita otro rango
+  si necesitas leerlas. La búsqueda literal no
   distingue mayúsculas por defecto y grep sí las distingue por defecto. El
   cliente selecciona el workspace para cada chat; usa rutas relativas a ese
-  workspace. Las búsquedas solo leen archivos de texto y están limitadas en
+  workspace. Para listar la raíz, omite ruta o usa "."; no uses el nombre o ID
+  del workspace para indicar su raíz. En glob y búsquedas, omite ruta o usa "."
+  para explorar desde la raíz; los patrones se interpretan con respecto a la
+  carpeta indicada por ruta. Las búsquedas solo leen archivos de texto y están limitadas en
   cantidad de entradas, bytes, tiempo y resultados.
 herramientas:
   - archivos_listar

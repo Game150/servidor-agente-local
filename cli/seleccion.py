@@ -67,8 +67,8 @@ class SeleccionCLI:
         self.catalogo_skills = {skill["id"]: skill for skill in skills}
 
     def _validar_skills(self, ids):
-        if len(ids) > 2 or len(set(ids)) != len(ids):
-            raise ErrorCLI("Puedes activar como máximo dos skills distintas.")
+        if len(set(ids)) != len(ids):
+            raise ErrorCLI("Las skills deben ser distintas.")
         for identificador in ids:
             skill = self.catalogo_skills.get(identificador)
             if skill is None:
@@ -131,7 +131,7 @@ class SeleccionCLI:
     def _comando_skills(self, argumento):
         self._actualizar_skills()
         if not argumento:
-            tabla = Table(title="Skills (máximo dos en una solicitud)", **tema.OPCIONES_TABLA)
+            tabla = Table(title="Skills", **tema.OPCIONES_TABLA)
             tabla.add_column("#", style=tema.USUARIO)
             tabla.add_column("Estado")
             tabla.add_column("ID")
@@ -219,6 +219,7 @@ class SeleccionCLI:
         tabla.add_column("Valor")
         tabla.add_row("API", Text(self.api.base_url))
         tabla.add_row("Agente", Text(self.agente))
+        tabla.add_row("Modo", Text(self.modo))
         tabla.add_row("Sesión guardada", Text(self.sesion_id or "ninguna"))
         if self.sesion_id:
             tabla.add_row("Estado de sesión", Text(self.estado_sesion or "desconocido"))

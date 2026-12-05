@@ -72,6 +72,17 @@ class ManejadoresCLI:
         else:
             self._cambiar_agente(argumento or None)
 
+    def _cmd_mode(self, argumento):
+        if self.sesion_id:
+            self._aviso("Usa /nuevo antes de cambiar el modo de una sesión.")
+        elif self.pendiente:
+            self._aviso("Resuelve el turno pendiente antes de cambiar de modo.")
+        elif argumento not in ("agente", "planificacion"):
+            self._aviso("Usa /modo agente o /modo planificacion.")
+        else:
+            self.modo = argumento
+            self._exito(f"Modo: {argumento}.")
+
     def _cmd_paste(self, argumento):
         if argumento:
             self._aviso("Usa /paste sin argumentos.")

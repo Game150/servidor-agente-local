@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import socket
 import tempfile
@@ -163,6 +164,105 @@ class SkillsTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(estado, 403)
 
+    async def test_listar_aclara_ruta_inexistente_y_permite_reintentar_raiz(self):
+        (self.workspace / "archivo.txt").write_text("contenido", encoding="utf-8")
+        llamada = {
+            "id": "llamada", "function": {
+                "name": "archivos_listar", "arguments": json.dumps({"ruta": "Proyecto Alfa"}),
+            },
+        }
+        with self.assertLogs("servidor", level="WARNING") as registros:
+            respuesta = await chat._ejecutar_llamada(llamada, ["archivos"], "agente", "alfa")
+        error = json.loads(respuesta["content"])["error"]
+        self.assertIn("ruta relativa", error)
+        self.assertIn("workspace seleccionado", error)
+        self.assertIn("archivos_listar", error)
+        self.assertIn("ruta_no_encontrada", registros.output[0])
+        self.assertNotIn("Proyecto Alfa", registros.output[0])
+
+        llamada["function"]["arguments"] = "{}"
+        respuesta = await chat._ejecutar_llamada(llamada, ["archivos"], "agente", "alfa")
+        self.assertEqual(json.loads(respuesta["content"])["entradas"], [
+            {"nombre": "archivo.txt", "tipo": "archivo"},
+        ])
+
+    async def test_chat_puede_reintentar_raiz_tras_error_de_ruta(self):
+        (self.workspace / "archivo.txt").write_text("contenido", encoding="utf-8")
+        mensajes_motor = []
+        respuestas = iter([
+            {
+                "choices": [{"finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "tool_calls": [{
+                        "id": "uno", "type": "function", "function": {
+                            "name": "archivos_listar", "arguments": '{"ruta":"Proyecto Alfa"}',
+                        },
+                    }],
+                }}],
+            },
+            {
+                "choices": [{"finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "tool_calls": [{
+                        "id": "dos", "type": "function", "function": {
+                            "name": "archivos_listar", "arguments": "{}",
+                        },
+                    }],
+                }}],
+            },
+            {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Listado."}}]},
+        ])
+
+        async def enviar(_configuracion, payload):
+            mensajes_motor.append(copy.deepcopy(payload["messages"]))
+            return httpx.Response(200, json=next(respuestas))
+
+        motor = AsyncMock()
+        motor.enviar.side_effect = enviar
+        with patch("app.servicios.chat.motor", motor):
+            _, resultado = await chat._completar_con_herramientas(
+                None, {"messages": []}, {"archivos_listar"}, ["archivos"], "agente",
+                chat.MetricasChat(), "alfa",
+            )
+        self.assertIn("archivos_listar", json.loads(mensajes_motor[1][-1]["content"])["error"])
+        self.assertEqual(json.loads(mensajes_motor[2][-1]["content"])["entradas"], [
+            {"nombre": "archivo.txt", "tipo": "archivo"},
+        ])
+        self.assertEqual(resultado["choices"][0]["message"]["content"], "Listado.")
+
+    async def test_nombre_de_workspace_que_es_carpeta_real_no_se_reinterpreta(self):
+        carpeta = self.workspace / "Proyecto Alfa"
+        carpeta.mkdir()
+        (carpeta / "interior.txt").write_text("contenido", encoding="utf-8")
+        resultado = await skills.ejecutar(
+            "archivos", "archivos_listar", {"ruta": "Proyecto Alfa"}, "agente", workspace_id="alfa",
+        )
+        self.assertEqual(resultado["entradas"], [{"nombre": "interior.txt", "tipo": "archivo"}])
+
+    async def test_error_de_workspace_es_distinto_del_error_de_ruta(self):
+        llamada = {
+            "id": "llamada", "function": {"name": "archivos_listar", "arguments": "{}"},
+        }
+        with self.assertLogs("servidor", level="WARNING") as registros:
+            respuesta = await chat._ejecutar_llamada(llamada, ["archivos"], "agente", "inexistente")
+        self.assertIn("workspace", json.loads(respuesta["content"])["error"])
+        self.assertIn("workspace_no_encontrado", registros.output[0])
+
+    async def test_errores_de_listado_se_diagnostican_sin_exponer_argumentos(self):
+        for argumentos, categoria in (
+            ({"ruta": "../privado"}, "ruta_fuera_workspace"),
+            ({"ruta": "C:\\privado"}, "ruta_fuera_workspace"),
+            ({"workspace": "privado"}, "argumentos_invalidos"),
+            ({"ruta": ""}, "ruta_invalida"),
+        ):
+            llamada = {
+                "id": "llamada", "function": {
+                    "name": "archivos_listar", "arguments": json.dumps(argumentos),
+                },
+            }
+            with self.subTest(categoria=categoria), self.assertLogs("servidor", level="WARNING") as registros:
+                await chat._ejecutar_llamada(llamada, ["archivos"], "agente", "alfa")
+            self.assertIn(categoria, registros.output[0])
+            self.assertNotIn("privado", registros.output[0])
+
     async def test_archivos_skill_lista_y_lee_directorio_temporal(self):
         (self.workspace / "nota.txt").write_bytes("primera\nmañana\ntercera\n".encode("utf-8"))
         (self.workspace / "subcarpeta").mkdir()
@@ -187,6 +287,8 @@ class SkillsTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(estado, 200)
         self.assertEqual(lectura["resultado"]["contenido"], "mañana\n")
+        self.assertEqual(lectura["resultado"]["total_lineas"], 3)
+        self.assertTrue(lectura["resultado"]["truncado"])
 
         (self.workspace / "subcarpeta" / "nota.txt").write_bytes(b"ruta portable\n")
         estado, lectura = await self.solicitud("POST", "/agent/skills/execute", {
@@ -207,6 +309,16 @@ class SkillsTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(estado, 200)
         self.assertEqual(len(lectura["resultado"]["contenido"].splitlines()), 500)
+        self.assertEqual(lectura["resultado"]["total_lineas"], 501)
+        self.assertTrue(lectura["resultado"]["truncado"])
+        estado, lectura = await self.solicitud("POST", "/agent/skills/execute", {
+            "skill": "archivos", "herramienta": "archivos_leer",
+            "argumentos": {"ruta": "muchas-lineas.txt", "linea_inicio": 501},
+            "workspace_id": "alfa",
+        })
+        self.assertEqual(estado, 200)
+        self.assertEqual(lectura["resultado"]["total_lineas"], 501)
+        self.assertFalse(lectura["resultado"]["truncado"])
 
     async def test_archivos_skill_rechaza_rutas_fuera_de_la_raiz(self):
         externo = Path(self.temp.name).parent / (Path(self.temp.name).name + "-externo.txt")
@@ -220,6 +332,26 @@ class SkillsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(estado, 403)
         finally:
             externo.unlink(missing_ok=True)
+
+    async def test_busquedas_muestran_coincidencias_al_final_de_lineas_largas(self):
+        (self.workspace / "largo.txt").write_text(
+            "ß" * 300 + "CódigoEnLinea" + "z" * 300 + "\n", encoding="utf-8",
+        )
+        for herramienta, argumentos in (
+            ("archivos_buscar", {"consulta": "códigoenlinea"}),
+            ("archivos_grep", {"expresion": "CódigoEnLinea"}),
+        ):
+            with self.subTest(herramienta=herramienta):
+                estado, respuesta = await self.solicitud("POST", "/agent/skills/execute", {
+                    "skill": "archivos", "herramienta": herramienta,
+                    "argumentos": argumentos, "workspace_id": "alfa",
+                })
+                self.assertEqual(estado, 200)
+                self.assertEqual(len(respuesta["resultado"]["resultados"]), 1)
+                texto = respuesta["resultado"]["resultados"][0]["texto"]
+                self.assertIn("CódigoEnLinea", texto)
+                self.assertTrue(texto.startswith("..."))
+                self.assertTrue(texto.endswith("..."))
 
     async def test_archivos_skill_busca_archivos_y_texto_con_limites(self):
         (self.workspace / "src").mkdir()

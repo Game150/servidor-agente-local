@@ -10,6 +10,7 @@ Campos admitidos:
     max_completion_tokens   límite de salida; nunca supera el max_tokens del agente
     skills                  skills habilitadas que se activan para esta solicitud
     workspace_id            id del directorio de trabajo elegido por el cliente
+    modo                    agente o planificacion; opcional para clientes anteriores
     tools                   definiciones de herramientas; se reenvían, no se ejecutan aquí
     stream_options          solo `include_usage` (booleano)
 
@@ -35,7 +36,7 @@ async def completar_chat(solicitud):
         return error(400, "La solicitud debe ser un objeto JSON.")
     campos_no_admitidos = set(cuerpo) - {
         "model", "messages", "stream", "max_completion_tokens", "max_tokens",
-        "stream_options", "tools", "skills", "workspace_id", "compactar_contexto",
+        "stream_options", "tools", "skills", "workspace_id", "compactar_contexto", "modo",
         *PARAMETROS_CLIENTE,
     }
     if campos_no_admitidos:
@@ -63,11 +64,14 @@ async def completar_chat(solicitud):
     herramientas = cuerpo.get("tools")
     skills = cuerpo.get("skills")
     if skills is not None and (
-        not isinstance(skills, list) or len(skills) > 2
+        not isinstance(skills, list)
         or any(not isinstance(skill, str) or not skill for skill in skills)
         or len(set(skills)) != len(skills)
     ):
-        return error(400, "skills debe ser una lista de hasta dos ids distintos.")
+        return error(400, "skills debe ser una lista de ids distintos.")
+    modo = cuerpo.get("modo")
+    if modo is not None and modo not in ("agente", "planificacion"):
+        return error(400, "modo debe ser agente o planificacion.")
     workspace_id = cuerpo.get("workspace_id")
     if workspace_id is not None and (
         not isinstance(workspace_id, str) or not workspace_id.strip()
@@ -91,6 +95,7 @@ async def completar_chat(solicitud):
                 max_tokens=max_tokens, herramientas=herramientas, opciones_stream=opciones_stream,
                 parametros_cliente={clave: cuerpo[clave] for clave in PARAMETROS_CLIENTE if clave in cuerpo},
                 skills_solicitadas=skills, compactar_contexto=compactar, workspace_id=workspace_id,
+                modo=modo,
             ),
         )
     except chat.ErrorChat as fallo:

@@ -155,7 +155,7 @@ HERRAMIENTAS = [
         "name": "preguntar_usuario",
         "description": "Pausa la tarea para preguntar un dato necesario al usuario.",
         "parameters": {
-            "type": "object", "properties": {"pregunta": {"type": "string"}},
+            "type": "object", "properties": {"pregunta": {"type": "string", "minLength": 1, "maxLength": 4000}},
             "required": ["pregunta"],
         },
     }},
@@ -164,10 +164,10 @@ HERRAMIENTAS = [
         "description": "Publica o actualiza el plan de una tarea con varios pasos.",
         "parameters": {
             "type": "object",
-            "properties": {"pasos": {"type": "array", "items": {
+            "properties": {"pasos": {"type": "array", "maxItems": 20, "items": {
                 "type": "object",
                 "properties": {
-                    "descripcion": {"type": "string"},
+                    "descripcion": {"type": "string", "minLength": 1, "maxLength": 500},
                     "estado": {"type": "string", "enum": ["pendiente", "en_curso", "completado"]},
                 },
                 "required": ["descripcion", "estado"],
@@ -205,19 +205,20 @@ INSTRUCCIONES = (
     "Para tareas con varios pasos, usa actualizar_plan para mostrar y actualizar el avance. "
     "Si necesitas una respuesta del usuario antes de continuar, usa preguntar_usuario. "
     "Solicita solo una herramienta por llamada y no inventes resultados. "
-    "Para escribir usa archivos_crear o archivos_editar; cada cambio requiere aprobación."
 )
 
 
-def _argumentos(llamada):
+def _identidad_llamada(llamada):
     try:
         funcion = llamada["function"]
         identificador = llamada["id"]
         nombre = funcion["name"]
-        argumentos = json.loads(funcion["arguments"])
-        if not isinstance(identificador, str) or not identificador or not isinstance(argumentos, dict):
+        if (
+            not isinstance(identificador, str) or not identificador
+            or not isinstance(nombre, str) or not nombre
+        ):
             raise ValueError
-        return identificador, nombre, argumentos
+        return identificador, nombre
     except (KeyError, TypeError, ValueError) as fallo:
         raise ErrorSesion(502, "El modelo devolvió una llamada de herramienta inválida.") from fallo
 
@@ -262,18 +263,30 @@ async def _procesar(sesion):
         sesion["mensajes"].append(mensaje)
         await ejecutar("guardar", sesion, "ejecutando")
 
+    async def informar_error(mensaje, llamada_id, nombre, error):
+        logger.warning("Argumentos inválidos de herramienta de sesión: sesión=%s herramienta=%s.", identificador, nombre)
+        sesion["mensajes"].extend([mensaje, {
+            "role": "tool", "tool_call_id": llamada_id, "content": error,
+        }])
+        await ejecutar("guardar", sesion, "ejecutando")
+
     try:
         for _ in range(8):
             escritura = (
                 isinstance(sesion["skills"], list) and "archivos" in sesion["skills"]
                 and bool(sesion["workspace_id"])
+                and sesion.get("modo") != "planificacion"
             )
+            instrucciones = INSTRUCCIONES
+            if escritura:
+                instrucciones += "Para escribir usa archivos_crear o archivos_editar; cada cambio requiere aprobación."
             _, datos = await chat.completar_chat(
                 sesion["agente"],
-                [{"role": "system", "content": INSTRUCCIONES}, *sesion["mensajes"]],
+                [{"role": "system", "content": instrucciones}, *sesion["mensajes"]],
                 False, herramientas=HERRAMIENTAS + (HERRAMIENTAS_ESCRITURA if escritura else []),
                 skills_solicitadas=sesion["skills"],
                 workspace_id=sesion["workspace_id"], registrar_herramienta=registrar,
+                modo=sesion.get("modo"),
             )
             try:
                 if not isinstance(datos.get("choices"), list) or len(datos["choices"]) != 1:
@@ -289,7 +302,21 @@ async def _procesar(sesion):
                 llamadas = mensaje.get("tool_calls")
                 if not isinstance(llamadas, list) or len(llamadas) != 1:
                     raise ErrorSesion(502, "La sesión requiere una sola llamada de interacción por vez.")
-                llamada_id, nombre, argumentos = _argumentos(llamadas[0])
+                llamada_id, nombre = _identidad_llamada(llamadas[0])
+                admitidas = {"preguntar_usuario", "actualizar_plan"}
+                if escritura:
+                    admitidas.update(("archivos_crear", "archivos_editar"))
+                if nombre not in admitidas:
+                    raise ErrorSesion(502, "El modelo devolvió una herramienta no admitida en la sesión.")
+                try:
+                    argumentos = json.loads(llamadas[0]["function"]["arguments"])
+                    if not isinstance(argumentos, dict):
+                        raise ValueError
+                except (KeyError, TypeError, ValueError):
+                    await informar_error(
+                        mensaje, llamada_id, nombre, "Argumentos inválidos: envía un objeto JSON válido.",
+                    )
+                    continue
                 if nombre in ("archivos_crear", "archivos_editar") and escritura:
                     try:
                         propuesta = await asyncio.to_thread(
@@ -312,14 +339,16 @@ async def _procesar(sesion):
                 if nombre == "preguntar_usuario":
                     pregunta = argumentos.get("pregunta")
                     if not isinstance(pregunta, str) or not pregunta.strip() or len(pregunta) > 4000:
-                        raise ErrorSesion(502, "El modelo devolvió una pregunta inválida.")
+                        await informar_error(
+                            mensaje, llamada_id, nombre,
+                            "Pregunta inválida: pregunta debe ser texto no vacío de hasta 4000 caracteres.",
+                        )
+                        continue
                     sesion["mensajes"].append(mensaje)
                     sesion["pregunta"] = {"id": llamada_id, "texto": pregunta}
                     await ejecutar("guardar", sesion, "esperando")
                     finalizada = True
                     return await ejecutar("obtener", identificador)
-                if nombre != "actualizar_plan":
-                    raise ErrorSesion(502, "El modelo devolvió una herramienta no admitida en la sesión.")
                 pasos = argumentos.get("pasos")
                 if not isinstance(pasos, list) or len(pasos) > 20 or any(
                     not isinstance(paso, dict)
@@ -329,7 +358,12 @@ async def _procesar(sesion):
                     or paso.get("estado") not in ("pendiente", "en_curso", "completado")
                     for paso in pasos
                 ):
-                    raise ErrorSesion(502, "El modelo devolvió un plan inválido.")
+                    await informar_error(
+                        mensaje, llamada_id, nombre,
+                        "Plan inválido: pasos debe contener hasta 20 objetos con descripcion no vacía "
+                        "de hasta 500 caracteres y estado pendiente, en_curso o completado.",
+                    )
+                    continue
                 sesion["plan"] = pasos
                 sesion["mensajes"].extend([mensaje, {
                     "role": "tool", "tool_call_id": llamada_id, "content": "Plan actualizado.",

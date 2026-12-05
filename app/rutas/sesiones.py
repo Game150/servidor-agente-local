@@ -18,28 +18,34 @@ async def crear(solicitud):
     if error := _autorizacion():
         return error
     cuerpo = await solicitud.json()
-    if not isinstance(cuerpo, dict) or set(cuerpo) - {"agente", "skills", "workspace_id"}:
-        return respuesta_error(400, "La sesión admite agente, skills y workspace_id.")
+    if not isinstance(cuerpo, dict) or set(cuerpo) - {"agente", "skills", "workspace_id", "modo"}:
+        return respuesta_error(400, "La sesión admite agente, skills, workspace_id y modo.")
     agente = cuerpo.get("agente")
     skills = cuerpo.get("skills")
     workspace = cuerpo.get("workspace_id")
     if not isinstance(agente, str) or not agente.strip() or len(agente) > 100:
         return respuesta_error(400, "agente debe ser texto de hasta 100 caracteres.")
     if skills is not None and (
-        not isinstance(skills, list) or len(skills) > 2
+        not isinstance(skills, list)
         or any(not isinstance(item, str) or not item or len(item) > 100 for item in skills)
         or len(set(skills)) != len(skills)
     ):
-        return respuesta_error(400, "skills debe ser una lista de hasta dos ids distintos.")
+        return respuesta_error(400, "skills debe ser una lista de ids distintos.")
+    modo = cuerpo.get("modo")
+    if modo is not None and modo not in ("agente", "planificacion"):
+        return respuesta_error(400, "modo debe ser agente o planificacion.")
     if workspace is not None and (
         not isinstance(workspace, str) or not workspace.strip() or len(workspace) > 100
     ):
         return respuesta_error(400, "workspace_id debe ser un id no vacío.")
     try:
-        sesion = await sesiones.ejecutar("crear", {
+        datos = {
             "agente": agente.strip(), "skills": skills, "workspace_id": workspace,
             "mensajes": [], "plan": [], "pregunta": None, "aprobacion": None,
-        })
+        }
+        if modo is not None:
+            datos["modo"] = modo
+        sesion = await sesiones.ejecutar("crear", datos)
     except sesiones.ErrorSesion as fallo:
         return respuesta_error(fallo.estado, str(fallo))
     return 201, sesion

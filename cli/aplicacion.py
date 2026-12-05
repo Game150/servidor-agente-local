@@ -137,6 +137,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         self.workspaces = []
         self._sesion_entrada = None
         self.skills_override = None
+        self.modo = "agente"
         self.mensajes = []
         self.pendiente = False
         self.compactar = False
@@ -177,6 +178,10 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         self._actualizar_skills()
         if self.skills_solicitadas is not None:
             self.skills_override = self._validar_skills(self.skills_solicitadas)
+        else:
+            self.skills_override = [
+                skill["id"] for skill in self.catalogo_skills.values() if skill["habilitada"]
+            ]
         if self.workspace_id is not None:
             self._validar_workspace(self.workspace_id)
         self._mostrar_inicio()
@@ -238,9 +243,9 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
         skills = ", ".join(self._skills_activas()) or "ninguna"
         total = self.ultimo_uso.get("total_tokens") if self.ultimo_uso else None
         tokens = str(total) if type(total) is int else "-"
-        valores = [self.agente or "ninguno", skills, self.workspace_id or "ninguno",
+        valores = [self.agente or "ninguno", self.modo, skills, self.workspace_id or "ninguno",
                    self.sesion_id or "ninguna", tokens]
-        etiquetas = ["Agente", "Skills", "Workspace", "Sesión", "Tokens"]
+        etiquetas = ["Agente", "Modo", "Skills", "Workspace", "Sesión", "Tokens"]
         separador = tema.SEPARACION_SIMPLE if self.simple or "NO_COLOR" in os.environ else tema.SEPARACION
         segmentos = [f"{clave}: {valor}" for clave, valor in zip(etiquetas, valores)]
         texto = separador.join(segmentos)
@@ -251,7 +256,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     def _mostrar_inicio(self):
         console.print(Text("servidor-agente-local", style=tema.ACENTO))
         console.print(Text(self.api.base_url, style=tema.ATENUADO))
-        console.print(Text("/ayuda · /agente · /habilidades · /salir", style=tema.ATENUADO))
+        console.print(Text("/ayuda · /modo · /agente · /habilidades · /salir", style=tema.ATENUADO))
         if self.workspace_id and not self._requiere_workspace():
             _aviso("El workspace no da acceso a archivos por sí solo. Activa la skill archivos con /habilidades.")
 
@@ -267,8 +272,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
             return
         if self._requiere_workspace() and not self.workspace_id:
-            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
-            return
+            _aviso("Sin workspace no hay acceso a archivos. Usa /workspace cuando lo necesites.")
         mostrar_usuario(console, texto)
         self.mensajes.append({"role": "user", "content": texto})
         self.pendiente = True
@@ -277,9 +281,6 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     def _pegar_mensaje(self):
         if self.pendiente:
             _aviso("Hay un turno pendiente. Usa /retry, /discard o /new.")
-            return
-        if self._requiere_workspace() and not self.workspace_id:
-            _aviso("La skill de archivos requiere un workspace. Usa /workspace.")
             return
         console.print("Escribe o pega el mensaje; /fin en una línea lo envía y /cancelar lo descarta.")
         lineas = []
@@ -325,6 +326,7 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
             skills=self.skills_override,
             workspace_id=self.workspace_id,
             compactar=self.compactar,
+            modo=self.modo,
         )
         salida = SalidaMarkdown()
         _encabezado(self.agente or "Asistente", tema.ASISTENTE)
@@ -407,7 +409,7 @@ def main(argv=None):
     parser.add_argument("--simple", action="store_true", help="Usa bordes ASCII y entrada sin recuadro dinámico.")
     parser.add_argument(
         "--skill", action="append", dest="skills",
-        help="Skill habilitada para esta sesión; puede repetirse hasta dos veces.",
+        help="Skill habilitada para esta sesión; puede repetirse.",
     )
     args = parser.parse_args(argv)
     _preparar_salida()

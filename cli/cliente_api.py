@@ -52,7 +52,7 @@ def iterar_eventos_sse(lineas):
         yield EventoSSE(nombre, "\n".join(datos))
 
 
-def construir_solicitud(agente, mensajes, skills=None, workspace_id=None, compactar=False):
+def construir_solicitud(agente, mensajes, skills=None, workspace_id=None, compactar=False, modo=None):
     """Construye la solicitud compatible con el contrato de chat de la API."""
     cuerpo = {
         "model": agente,
@@ -66,6 +66,8 @@ def construir_solicitud(agente, mensajes, skills=None, workspace_id=None, compac
         cuerpo["workspace_id"] = workspace_id
     if compactar:
         cuerpo["compactar_contexto"] = True
+    if modo is not None:
+        cuerpo["modo"] = modo
     return cuerpo
 
 

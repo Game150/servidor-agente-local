@@ -32,19 +32,29 @@ def _ruta(ruta):
         or windows.drive or ".." in partes or any(parte.casefold() in EXCLUIDOS for parte in partes)
     ):
         raise ErrorEdicion("La ruta debe estar dentro del workspace y fuera de directorios excluidos.", 403)
+    if os.name == "nt":
+        from app.servicios.edicion_windows import validar_partes
+        validar_partes(partes)
     return partes
 
 
 @contextmanager
 def _directorio(workspace_id, ruta, raiz_esperada=None):
-    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
-        raise ErrorEdicion("La edición segura solo está disponible en servidores POSIX compatibles.", 501)
+    if os.name not in ("posix", "nt") or (
+        os.name == "posix" and (not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd)
+    ):
+        raise ErrorEdicion("La edición segura no está disponible en este servidor.", 501)
     try:
         skills.preparar(["archivos"])
         workspace = skills.resolver_workspace(workspace_id)
     except skills.ErrorSkill as fallo:
         raise ErrorEdicion(str(fallo), fallo.estado) from fallo
     partes = _ruta(ruta)
+    if os.name == "nt":
+        from app.servicios.edicion_windows import directorio
+        with directorio(workspace.ruta, partes, raiz_esperada) as resultado:
+            yield resultado
+        return
     abiertos = []
     try:
         fd = os.open(workspace.ruta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -65,6 +75,9 @@ def _directorio(workspace_id, ruta, raiz_esperada=None):
 
 
 def _leer(fd, nombre):
+    if os.name == "nt":
+        from app.servicios.edicion_windows import leer
+        return leer(fd, nombre)
     try:
         archivo = os.open(nombre, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     except FileNotFoundError:
@@ -157,13 +170,24 @@ def preparar(workspace_id, nombre, argumentos):
             "hash_anterior": None if anterior is None else _hash(anterior),
             "identidad_anterior": None if info is None else [info.st_dev, info.st_ino, info.st_mode],
             "workspace_raiz": raiz,
-            "directorio": [os.fstat(fd).st_dev, os.fstat(fd).st_ino],
+            "directorio": _identidad_directorio(fd),
         }
+
+
+def _identidad_directorio(fd):
+    if os.name == "nt":
+        fd = fd.fd
+    info = os.fstat(fd)
+    return [info.st_dev, info.st_ino]
 
 
 def aplicar(workspace_id, propuesta):
     ruta = propuesta["ruta"]
     with _directorio(workspace_id, ruta, propuesta["workspace_raiz"]) as (fd, nombre, _):
+        if os.name == "nt":
+            from app.servicios.edicion_windows import aplicar as aplicar_windows
+            aplicar_windows(fd, nombre, propuesta)
+            return
         import fcntl
 
         try:

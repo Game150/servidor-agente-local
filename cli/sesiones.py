@@ -131,12 +131,12 @@ class SesionesCLI:
         if identificador or self.sesion_id or self.mensajes or self.pendiente:
             raise ErrorCLI("Usa /nuevo antes de crear una sesión y no añadas argumentos.")
         if self._requiere_workspace() and not self.workspace_id:
-            raise ErrorCLI("La skill de archivos requiere un workspace. Usa /workspace.")
+            self._aviso("Sin workspace no hay acceso a archivos; selecciónalo antes de crear la sesión si lo necesitas.")
         if self.compactar:
             raise ErrorCLI("Desactiva la compactación antes de crear una sesión guardada.")
         datos = self.api.enviar_json("/agent/sessions", {
             "agente": self.agente, "skills": list(self._skills_activas()),
-            "workspace_id": self.workspace_id,
+            "workspace_id": self.workspace_id, "modo": self.modo,
         })
         if not isinstance(datos.get("id"), str):
             raise ErrorCLI("La API devolvió un identificador de sesión inválido.")
@@ -167,10 +167,12 @@ class SesionesCLI:
         agente = datos.get("agente")
         skills = datos.get("skills")
         workspace = datos.get("workspace_id")
+        modo = datos.get("modo", "agente")
         if (
             datos.get("id") != identificador or not isinstance(agente, str)
             or (skills is not None and (not isinstance(skills, list) or not all(isinstance(s, str) for s in skills)))
             or (workspace is not None and not isinstance(workspace, str))
+            or modo not in ("agente", "planificacion")
         ):
             raise ErrorCLI("La API devolvió una sesión inválida.")
         self._mostrar_sesion(datos)
@@ -178,6 +180,7 @@ class SesionesCLI:
         self.agente = agente
         self.skills_override = skills
         self.workspace_id = workspace
+        self.modo = modo
         self.mensajes = []
         self.pendiente = False
         self.compactar = False

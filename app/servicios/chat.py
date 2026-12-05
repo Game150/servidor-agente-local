@@ -69,6 +69,13 @@ class SolicitudChat:
     compactar_contexto: bool = False
     workspace_id: str | None = None
     registrar_herramienta: Callable[[dict], Awaitable[None]] | None = None
+    modo: str | None = None
+
+
+_HERRAMIENTAS_PLANIFICACION = frozenset({
+    "archivos_listar", "archivos_leer", "archivos_glob", "archivos_buscar", "archivos_grep",
+    "web_search", "web_fetch", "memoria_buscar", "memoria_guardar",
+})
 
 
 @dataclass
@@ -104,6 +111,19 @@ def _preparar(solicitud: SolicitudChat) -> _ChatPreparado:
     problema = validar_herramientas(herramientas_cliente)
     if problema:
         raise _error(400, problema)
+    if solicitud.modo == "planificacion" and any(
+        herramienta["function"]["name"] not in ("preguntar_usuario", "actualizar_plan")
+        for herramienta in herramientas_cliente
+    ):
+        raise _error(400, "El modo planificación no admite herramientas externas de modificación.")
+    if solicitud.modo == "agente" and not any(
+        herramienta["function"]["name"] in ("archivos_crear", "archivos_editar")
+        for herramienta in herramientas_cliente
+    ):
+        historial[0]["content"] += (
+            "\n\nNo puedes proponer ediciones en esta conversación. Para editar, "
+            "pide al usuario crear una sesión con archivos y un workspace seleccionados."
+        )
     nombres_cliente = {herramienta["function"]["name"] for herramienta in herramientas_cliente}
     if nombres_cliente.intersection(nombres_skill):
         raise _error(400, "tools contiene nombres reservados por las skills activas.")
@@ -124,6 +144,26 @@ def _preparar_skills(solicitud: SolicitudChat, agente: Agente):
         instrucciones, herramientas = servicio_skills.preparar(skills_activas)
     except servicio_skills.ErrorSkill as fallo:
         raise _error(fallo.estado, str(fallo)) from fallo
+    if solicitud.modo == "planificacion" and any(
+        item["function"]["name"] not in _HERRAMIENTAS_PLANIFICACION for item in herramientas
+    ):
+        raise _error(403, "Una skill solicitada contiene herramientas no permitidas en planificación.")
+    if solicitud.modo is not None:
+        instrucciones += (
+            "\n\nModo planificación: investiga y planifica sin modificar archivos. "
+            "Guarda recuerdos solo si el usuario lo solicita."
+            if solicitud.modo == "planificacion" else
+            "\n\nModo agente: trabaja con las herramientas disponibles; "
+            "los cambios de archivos requieren aprobación explícita."
+        )
+        if solicitud.workspace_id is None:
+            herramientas = [
+                item for item in herramientas if not item["function"]["name"].startswith("archivos_")
+            ]
+            instrucciones += (
+                "\n\nNo hay workspace seleccionado: no puedes leer, crear ni editar archivos. "
+                "Si necesitas trabajar con archivos, pide al usuario que seleccione un workspace."
+            )
     if any(item["function"]["name"].startswith("archivos_") for item in herramientas):
         if not config_general.API_KEY:
             raise _error(403, "Configure API_KEY para usar las herramientas de archivos.")
@@ -135,7 +175,10 @@ def _preparar_skills(solicitud: SolicitudChat, agente: Agente):
             raise _error(fallo.estado, str(fallo)) from fallo
         instrucciones += (
             f"\n\nWorkspace activo: {workspace.nombre} (id: {workspace.id}). "
-            "Usa rutas relativas al workspace; no intentes usar rutas absolutas."
+            "El workspace ya está seleccionado. Usa rutas relativas a su raíz, no rutas absolutas "
+            "ni el nombre o id para indicar el workspace. Para listar la raíz, llama "
+            "archivos_listar sin ruta o con ruta '.'. Una ruta inexistente dentro del workspace "
+            "no significa que el workspace seleccionado no exista."
         )
     return skills_activas, instrucciones, herramientas
 
@@ -396,12 +439,6 @@ def _son_llamadas_internas(llamadas, permitidas):
 
 async def _ejecutar_llamada(llamada, skills, agente_id, workspace_id):
     funcion = llamada["function"]
-    try:
-        argumentos = json.loads(funcion["arguments"])
-    except (json.JSONDecodeError, TypeError) as fallo:
-        raise _error(502, "El agente generó argumentos inválidos para una herramienta.") from fallo
-    if not isinstance(argumentos, dict):
-        raise _error(502, "Los argumentos de la herramienta deben ser un objeto.")
     skill = None
     for nombre in skills:
         datos_skill = servicio_skills.obtener(nombre)
@@ -411,13 +448,25 @@ async def _ejecutar_llamada(llamada, skills, agente_id, workspace_id):
     if skill is None:
         raise _error(403, "La herramienta no pertenece a una skill activa.")
     try:
+        try:
+            argumentos = json.loads(funcion.get("arguments"))
+        except (json.JSONDecodeError, TypeError) as fallo:
+            raise servicio_skills.ErrorSkill(
+                "Argumentos inválidos: envía un objeto JSON válido.",
+                codigo="argumentos_invalidos",
+            ) from fallo
+        if not isinstance(argumentos, dict):
+            raise servicio_skills.ErrorSkill(
+                "Argumentos inválidos: envía un objeto JSON válido.",
+                codigo="argumentos_invalidos",
+            )
         resultado = await servicio_skills.ejecutar(
             skill, funcion["name"], argumentos, agente_id, workspace_id=workspace_id,
         )
     except servicio_skills.ErrorSkill as fallo:
         logger.warning(
-            "Falló herramienta de skill: agente=%s skill=%s herramienta=%s.",
-            agente_id, skill, funcion["name"],
+            "Falló herramienta de skill: agente=%s skill=%s herramienta=%s estado=%s categoria=%s.",
+            agente_id, skill, funcion["name"], fallo.estado, fallo.codigo,
         )
         resultado = {"error": str(fallo)}
     else:

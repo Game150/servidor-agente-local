@@ -209,7 +209,7 @@ class ChatCliTests(unittest.TestCase):
             chat._mostrar_seleccion()
         self.assertNotIn("no da acceso a archivos", salida.getvalue())
 
-    def test_menu_skills_respeta_estado_y_limite(self):
+    def test_menu_skills_respeta_estado_y_permite_tres_skills(self):
         api = Mock()
         api.obtener_json.return_value = {"skills": [
             {"id": "uno", "nombre": "Uno", "habilitada": True, "herramientas": []},
@@ -227,9 +227,56 @@ class ChatCliTests(unittest.TestCase):
             chat._comando("/habilidades")
             chat.datos_agente["skills"].append("dos")
             chat._comando("/habilidades")
-        self.assertIsNone(chat.skills_override)
+        self.assertEqual(chat.skills_override, ["uno", "dos", "tres"])
         self.assertIn("deshabilitada", terminal.file.getvalue())
-        self.assertIn("máximo dos", terminal.file.getvalue())
+
+    def test_modo_persiste_en_sesion_y_no_cambia_dentro_de_ella(self):
+        api = Mock()
+        api.enviar_json.return_value = {
+            "id": "abc", "agente": "uno", "skills": [], "workspace_id": None,
+            "modo": "planificacion", "mensajes": [], "plan": [], "estado": "lista",
+        }
+        api.obtener_json.side_effect = lambda ruta: {
+            "/agent/sessions/abc": api.enviar_json.return_value,
+            "/agents/uno": {"id": "uno", "skills": []},
+        }[ruta]
+        cli = ChatCLI(api)
+        cli.agente = "uno"
+        cli.datos_agente = {"skills": []}
+        with patch("chat_cli.console", Console(file=io.StringIO())), patch.object(cli, "_confirmar", return_value=True):
+            cli._comando("/modo planificacion")
+            cli._comando("/sesion crear")
+            self.assertEqual(api.enviar_json.call_args.args[1]["modo"], "planificacion")
+            cli._comando("/modo agente")
+            self.assertEqual(cli.modo, "planificacion")
+            cli._comando("/nuevo")
+            cli._comando("/modo agente")
+            cli._comando("/sesion abrir abc")
+        self.assertEqual(cli.modo, "planificacion")
+
+    def test_arranque_activa_skills_habilitadas_y_permite_chat_sin_workspace(self):
+        api = Mock()
+        api.base_url = "http://localhost"
+        api.obtener_json.side_effect = lambda ruta: {
+            "/v1/models": {"data": [{"id": "uno"}]},
+            "/agents/uno": {"id": "uno", "skills": []},
+            "/agent/skills": {"skills": [
+                {"id": "archivos", "nombre": "Archivos", "habilitada": True, "herramientas": ["archivos_leer"]},
+                {"id": "web", "nombre": "Web", "habilitada": True, "herramientas": ["web_search"]},
+                {"id": "memoria", "nombre": "Memoria", "habilitada": True, "herramientas": ["memoria_buscar"]},
+                {"id": "otra", "nombre": "Otra", "habilitada": False, "herramientas": []},
+            ]},
+        }[ruta]
+        cli = ChatCLI(api, agente_solicitado="uno")
+        with patch("chat_cli.console", Console(file=io.StringIO())), patch.object(
+            cli, "_leer_entrada", return_value="/exit",
+        ):
+            cli.ejecutar()
+        self.assertEqual(cli._skills_activas(), ["archivos", "web", "memoria"])
+        self.assertEqual(cli.modo, "agente")
+        with patch("chat_cli.console", Console(file=io.StringIO())), patch.object(cli, "_enviar_turno") as enviar:
+            cli._enviar_mensaje("Hola")
+        enviar.assert_called_once()
 
     def test_ajustes_pendientes_se_aplican_solo_al_reintentar_con_confirmacion(self):
         api = Mock()

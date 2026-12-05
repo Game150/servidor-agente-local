@@ -39,6 +39,129 @@ class SesionesTests(unittest.IsolatedAsyncioTestCase):
         await app.manejar_http({"path": ruta, "method": metodo}, entrada.get, send)
         return enviados[0]["status"], json.loads(enviados[1]["body"])
 
+    async def test_interacciones_invalidas_se_corrigen_sin_interrumpir(self):
+        invalida = llamada("preguntar_usuario", {}, "json")
+        invalida["tool_calls"][0]["function"]["arguments"] = "{"
+        respuestas = [
+            respuesta(invalida, "tool_calls"),
+            respuesta(llamada("actualizar_plan", {"pasos": [
+                {"descripcion": "Revisar", "estado": "terminado"},
+            ]}, "plan"), "tool_calls"),
+            respuesta(llamada("preguntar_usuario", {"pregunta": ""}, "pregunta"), "tool_calls"),
+            respuesta(llamada("preguntar_usuario", {"pregunta": "¿Seguimos?"}, "valida"), "tool_calls"),
+        ]
+        completar = AsyncMock(side_effect=respuestas)
+        with tempfile.TemporaryDirectory() as directorio, patch(
+            "app.servicios.sesiones.repositorio",
+            sesiones.RepositorioSesiones(Path(directorio) / "sesiones.sqlite3"),
+        ) as repo, patch("app.rutas.sesiones.config.API_KEY", "clave"), patch(
+            "app.servicios.sesiones.chat.completar_chat", completar,
+        ):
+            _, creada = await self.solicitud("POST", "/agent/sessions", {"agente": "dev"})
+            estado, resultado = await self.solicitud(
+                "POST", "/agent/sessions/" + creada["id"] + "/turn", {"mensaje": "Revisa"},
+            )
+            guardada = repo.obtener(creada["id"])
+        self.assertEqual((estado, resultado["estado"]), (200, "esperando"))
+        self.assertEqual(resultado["pregunta"]["texto"], "¿Seguimos?")
+        self.assertFalse(resultado["plan"])
+        errores = [m for m in guardada["mensajes"] if m.get("role") == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in errores], ["json", "plan", "pregunta"])
+        self.assertTrue(all("inválid" in m["content"] for m in errores))
+        self.assertEqual(completar.await_count, 4)
+
+    async def test_interacciones_invalidas_repetidas_respetan_limite(self):
+        completar = AsyncMock(return_value=respuesta(
+            llamada("preguntar_usuario", {"pregunta": ""}, "invalida"), "tool_calls",
+        ))
+        with tempfile.TemporaryDirectory() as directorio, patch(
+            "app.servicios.sesiones.repositorio",
+            sesiones.RepositorioSesiones(Path(directorio) / "sesiones.sqlite3"),
+        ) as repo, patch("app.rutas.sesiones.config.API_KEY", "clave"), patch(
+            "app.servicios.sesiones.chat.completar_chat", completar,
+        ):
+            _, creada = await self.solicitud("POST", "/agent/sessions", {"agente": "dev"})
+            estado, _ = await self.solicitud(
+                "POST", "/agent/sessions/" + creada["id"] + "/turn", {"mensaje": "Revisa"},
+            )
+            guardada = repo.obtener(creada["id"])
+        self.assertEqual(estado, 502)
+        self.assertEqual(guardada["estado"], "interrumpida")
+        self.assertEqual(completar.await_count, 8)
+
+    async def test_planificacion_no_expone_ni_ejecuta_escritura_en_sesion(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            repo = sesiones.RepositorioSesiones(Path(directorio) / "sesiones.sqlite3")
+            completar = AsyncMock(return_value=respuesta(
+                llamada("archivos_crear", {"ruta": "nuevo.txt", "contenido": "hola"}, "x"),
+                "tool_calls",
+            ))
+            with patch("app.servicios.sesiones.repositorio", repo), patch(
+                "app.rutas.sesiones.config.API_KEY", "clave",
+            ), patch("app.servicios.sesiones.chat.completar_chat", completar), patch(
+                "app.servicios.sesiones.edicion_archivos.preparar",
+            ) as preparar:
+                estado, creada = await self.solicitud("POST", "/agent/sessions", {
+                    "agente": "dev", "skills": ["archivos", "web", "memoria"],
+                    "workspace_id": "proyecto", "modo": "planificacion",
+                })
+                self.assertEqual(estado, 201)
+                self.assertEqual(creada["modo"], "planificacion")
+                estado, _ = await self.solicitud(
+                    "POST", "/agent/sessions/" + creada["id"] + "/turn", {"mensaje": "Edita"},
+                )
+            self.assertEqual(estado, 502)
+            self.assertEqual(completar.await_args.kwargs["modo"], "planificacion")
+            nombres = [item["function"]["name"] for item in completar.await_args.kwargs["herramientas"]]
+            self.assertNotIn("archivos_crear", nombres)
+            preparar.assert_not_called()
+
+    async def test_planificacion_rechaza_escritura_incluso_con_json_invalido(self):
+        mensaje = llamada("archivos_crear", {}, "x")
+        mensaje["tool_calls"][0]["function"]["arguments"] = "{"
+        with tempfile.TemporaryDirectory() as directorio, patch(
+            "app.servicios.sesiones.repositorio",
+            sesiones.RepositorioSesiones(Path(directorio) / "sesiones.sqlite3"),
+        ), patch("app.rutas.sesiones.config.API_KEY", "clave"), patch(
+            "app.servicios.sesiones.chat.completar_chat",
+            new_callable=AsyncMock, return_value=respuesta(mensaje, "tool_calls"),
+        ), patch("app.servicios.sesiones.edicion_archivos.preparar") as preparar:
+            _, creada = await self.solicitud("POST", "/agent/sessions", {
+                "agente": "dev", "skills": ["archivos"], "workspace_id": "proyecto",
+                "modo": "planificacion",
+            })
+            estado, _ = await self.solicitud(
+                "POST", "/agent/sessions/" + creada["id"] + "/turn", {"mensaje": "Edita"},
+            )
+        self.assertEqual(estado, 502)
+        preparar.assert_not_called()
+
+    async def test_agente_ofrece_edicion_y_espera_aprobacion(self):
+        with tempfile.TemporaryDirectory() as directorio:
+            repo = sesiones.RepositorioSesiones(Path(directorio) / "sesiones.sqlite3")
+            completar = AsyncMock(return_value=respuesta(
+                llamada("archivos_crear", {"ruta": "nuevo.txt", "contenido": "hola"}, "x"),
+                "tool_calls",
+            ))
+            with patch("app.servicios.sesiones.repositorio", repo), patch(
+                "app.rutas.sesiones.config.API_KEY", "clave",
+            ), patch("app.servicios.sesiones.chat.completar_chat", completar), patch(
+                "app.servicios.sesiones.edicion_archivos.preparar",
+                return_value={"id": "p", "ruta": "nuevo.txt", "operacion": "crear", "diff": "+hola"},
+            ), patch("app.servicios.sesiones.edicion_archivos.aplicar") as aplicar:
+                estado, creada = await self.solicitud("POST", "/agent/sessions", {
+                    "agente": "dev", "skills": ["archivos", "web", "memoria"],
+                    "workspace_id": "proyecto", "modo": "agente",
+                })
+                self.assertEqual(estado, 201)
+                estado, resultado = await self.solicitud(
+                    "POST", "/agent/sessions/" + creada["id"] + "/turn", {"mensaje": "Edita"},
+                )
+            self.assertEqual((estado, resultado["estado"]), (200, "aprobacion"))
+            nombres = [item["function"]["name"] for item in completar.await_args.kwargs["herramientas"]]
+            self.assertIn("archivos_crear", nombres)
+            aplicar.assert_not_called()
+
     async def test_pregunta_plan_y_resultados_persisten_y_se_reanudan(self):
         with tempfile.TemporaryDirectory() as directorio:
             ruta = Path(directorio) / "sesiones.sqlite3"
@@ -261,7 +384,10 @@ class SesionesTests(unittest.IsolatedAsyncioTestCase):
                 aplicar.assert_not_called()
                 self.assertIn("rechazó", final["mensajes"][-2]["content"])
 
-    @unittest.skipUnless(os.name == "posix" and hasattr(os, "O_NOFOLLOW"), "Requiere POSIX con O_NOFOLLOW")
+    @unittest.skipUnless(
+        os.name == "nt" or (os.name == "posix" and hasattr(os, "O_NOFOLLOW")),
+        "Requiere Windows o POSIX con O_NOFOLLOW",
+    )
     async def test_aprobacion_real_crea_archivo_y_reanuda_modelo(self):
         with tempfile.TemporaryDirectory() as directorio:
             raiz = Path(directorio)
