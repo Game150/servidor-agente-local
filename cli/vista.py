@@ -88,6 +88,7 @@ class SalidaMarkdown:
         self.texto = ""
         self.pendiente = ""
         self.vivo = None
+        self._publicado = False
 
     def agregar(self, fragmento):
         self.texto += fragmento
@@ -125,7 +126,10 @@ class SalidaMarkdown:
 
     def _imprimir(self, texto):
         if texto.strip():
+            if self._publicado:
+                self._consola.print()
             self._consola.print(self._renderizar(texto), highlight=False)
+            self._publicado = True
 
     def cerrar(self):
         self._detener_vivo()

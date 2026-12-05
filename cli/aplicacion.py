@@ -78,6 +78,8 @@ def _error_ui(mensaje):
 
 def _notificacion(tipo, etiqueta, mensaje, estilo):
     simple = not _es_terminal() or "NO_COLOR" in os.environ or getattr(console, "simple", False)
+    if tipo in ("error", "aviso"):
+        console.print()
     console.print(Text(f"{tema.simbolo(tipo, simple)} {etiqueta}: {mensaje}", style=estilo))
 
 
@@ -239,7 +241,6 @@ class ChatCLI(ManejadoresCLI, SesionesCLI, SeleccionCLI):
     def _mostrar_inicio(self):
         console.print(Text("servidor-agente-local", style=tema.ACENTO))
         console.print(Text(self.api.base_url, style=tema.ATENUADO))
-        console.print(Text(self._barra_estado(), style=tema.ATENUADO))
         console.print(Text("/ayuda · /agente · /habilidades · /salir", style=tema.ATENUADO))
         if self.workspace_id and not self._requiere_workspace():
             _aviso("El workspace no da acceso a archivos por sí solo. Activa la skill archivos con /habilidades.")

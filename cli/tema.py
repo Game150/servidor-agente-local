@@ -63,6 +63,8 @@ PT_AYUDA = "fg:ansibrightblack"
 SEPARACION = " · "
 SEPARACION_SIMPLE = " . "
 TEMA_RICH = Theme({
+    "markdown.paragraph": "not bold",
+    "markdown.text": "not bold",
     "markdown.code": "reverse",
     "markdown.block_quote": ATENUADO,
     "markdown.list": ACENTO,
