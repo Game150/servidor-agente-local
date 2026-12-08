@@ -20,7 +20,7 @@ if platform.system() == "Windows":
     LLAMA_SERVER_PATH = RAIZ / "llama-b12648-bin-win-rocm-10.0-x64" / "llama-server.exe"
     MODELOS_DIR = Path("M:/LLMs")
 else:
-    LLAMA_SERVER_PATH = RAIZ / "llama-b12911-bin-ubuntu-vulkan-x64" / "llama-server"
+    LLAMA_SERVER_PATH = RAIZ / "llama-b13056-bin-ubuntu-cuda-12.8-x64" / "llama-server"
     MODELOS_DIR = Path("/home/game150/LLMs")
 # Se agrega al PATH solo del proceso llama-server; usar None si no se necesita ROCm.
 #LLAMA_ROCM_RUNTIME_DIR: Path | None = Path(r"C:\AI\therock-dist-windows-gfx103X-all-10.1.0a20260822\bin")

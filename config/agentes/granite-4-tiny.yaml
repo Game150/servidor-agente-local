@@ -2,10 +2,13 @@ id: granite-4-tiny
 nombre: Granite 4.0 H Tiny
 descripcion: Granite 4.0 H Tiny, cuantización Q4_K_M.
 modelo: Otros/granite-4.0-h-tiny-Q4_K_M.gguf
-perfil_prompt: desarrollo
+perfil_prompt: trabajo
+skills:
+  - web
+  - memoria
 system_prompt: |
-  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
-  aproxima al límite.
+  En tareas amplias de trabajo, analiza el material por partes y resume lo relevante;
+  prioriza resultados prácticos y fáciles de reutilizar. Avisa si el contexto se aproxima al límite.
 forzar_parametros: false
 parametros:
   max_tokens: 4096
@@ -17,9 +20,12 @@ motor:
   gpu_layers: 99
   cache_type_k: q8_0
   cache_type_v: q8_0
-  flash_attn: auto
+  flash_attn: "on"
   threads: 4
   threads_batch: 6
   extra_args:
+    - "--load-mode"
+    - "dio"
     - "--jinja"
     - "--no-webui"
+    - "--verbose"

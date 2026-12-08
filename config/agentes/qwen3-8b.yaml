@@ -3,9 +3,13 @@ nombre: Qwen3 8B
 descripcion: Qwen3 8B, cuantización UD Q4_K_XL.
 modelo: Qwen/Qwen3-8B-UD-Q4_K_XL.gguf
 perfil_prompt: desarrollo
+skills:
+  - archivos
+  - web
+  - memoria
 system_prompt: |
-  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
-  aproxima al límite.
+  En tareas amplias de desarrollo, inspecciona el código pertinente por bloques y resume
+  lo aprendido; avisa si el contexto se aproxima al límite.
 forzar_parametros: false
 parametros:
   max_tokens: 4096
@@ -16,16 +20,19 @@ parametros:
   presence_penalty: 1.5
   repeat_penalty: 1.0
 motor:
-  ctx_size: 32768
+  ctx_size: 16384
   batch_size: 512
   ubatch_size: 128
   parallel: 1
   gpu_layers: 99
   cache_type_k: q4_0
   cache_type_v: q4_0
-  flash_attn: auto
+  flash_attn: "on"
   threads: 4
   threads_batch: 6
   extra_args:
+    - "--load-mode"
+    - "dio"
     - "--jinja"
     - "--no-webui"
+    - "--verbose"

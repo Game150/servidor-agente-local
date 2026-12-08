@@ -2,10 +2,13 @@ id: gemma-4-e4b-it
 nombre: Gemma 4 E4B IT
 descripcion: Gemma 4 E4B instruct, cuantización UD Q4_K_XL.
 modelo: Otros/gemma-4-E4B-it-UD-Q4_K_XL.gguf
-perfil_prompt: desarrollo
+perfil_prompt: trabajo
+skills:
+  - web
+  - memoria
 system_prompt: |
-  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
-  aproxima al límite.
+  En tareas amplias de trabajo, analiza el material por partes y resume lo relevante;
+  prioriza resultados prácticos y fáciles de reutilizar. Avisa si el contexto se aproxima al límite.
 forzar_parametros: false
 parametros:
   max_tokens: 4096
@@ -23,9 +26,12 @@ motor:
   gpu_layers: 99
   cache_type_k: q8_0
   cache_type_v: q8_0
-  flash_attn: auto
+  flash_attn: "on"
   threads: 4
   threads_batch: 6
   extra_args:
+    - "--load-mode"
+    - "dio"
     - "--jinja"
     - "--no-webui"
+    - "--verbose"

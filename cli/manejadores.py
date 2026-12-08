@@ -50,6 +50,12 @@ class ManejadoresCLI:
         self.ultima_duracion = None
         self._exito("Conversación nueva.")
 
+    def _cmd_clear(self, argumento):
+        if not self._consola.is_terminal:
+            self._aviso("No se puede limpiar la pantalla sin una terminal.")
+            return
+        self._consola.clear()
+
     def _cmd_discard(self, argumento):
         if not self.pendiente:
             self._aviso("No hay un turno pendiente para descartar.")

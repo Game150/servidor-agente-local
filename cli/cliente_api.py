@@ -146,6 +146,8 @@ class ClienteAPI:
         ):
             raise ErrorCLI("La URL debe ser HTTP(S), sin credenciales, query ni fragmento.")
         self.base_url = str(url).rstrip("/")
+        if api_key and any(not 32 <= ord(caracter) <= 126 for caracter in api_key):
+            raise ErrorAutenticacion("La API key debe contener solo caracteres ASCII imprimibles.")
         cabeceras = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._http = httpx.Client(
             headers=cabeceras,

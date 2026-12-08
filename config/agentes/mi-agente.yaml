@@ -2,9 +2,13 @@
 id: mi-agente
 modelo: 'Qwen\qwen3.5-4b-Q4_K_M.gguf'
 perfil_prompt: desarrollo
+skills:
+  - archivos
+  - web
+  - memoria
 system_prompt: |
-  En tareas amplias, lee por bloques pertinentes y resume lo aprendido; avisa si el contexto se
-  aproxima al límite.
+  En tareas amplias de desarrollo, inspecciona el código pertinente por bloques y resume
+  lo aprendido; avisa si el contexto se aproxima al límite.
 forzar_parametros: false
 parametros:
   max_tokens: 4096
@@ -17,8 +21,8 @@ parametros:
   repeat_penalty: 1.0
 motor:
   ctx_size: 32768
-  batch_size: 2048
-  ubatch_size: 1024
+  batch_size: 512
+  ubatch_size: 128
   parallel: 1
   gpu_layers: 99
   cache_type_k: q8_0
@@ -31,3 +35,4 @@ motor:
     - "dio"
     - "--jinja"
     - "--no-webui"
+    - "--verbose"

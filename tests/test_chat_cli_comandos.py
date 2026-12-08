@@ -33,3 +33,29 @@ class ComandosTests(unittest.TestCase):
         with patch("chat_cli.console", Console(file=salida, width=200)):
             chat_cli.ChatCLI(None)._comando("/ayud")
         self.assertIn("/ayuda", salida.getvalue())
+
+    def test_clear_limpia_pantalla_y_conserva_contexto_y_sesion(self):
+        for comando in ("/clear", "/limpiar"):
+            with self.subTest(comando=comando):
+                salida = io.StringIO()
+                cli = chat_cli.ChatCLI(None)
+                cli.mensajes = [{"role": "user", "content": "hola"}]
+                cli.pendiente = True
+                cli.sesion_id = "sesion"
+                cli.plan = [{"paso": "continuar"}]
+                with patch("chat_cli.console", Console(file=salida, force_terminal=True)):
+                    cli._comando(comando)
+                self.assertIn("\x1b[2J", salida.getvalue())
+                self.assertEqual(cli.mensajes, [{"role": "user", "content": "hola"}])
+                self.assertTrue(cli.pendiente)
+                self.assertEqual(cli.sesion_id, "sesion")
+                self.assertEqual(cli.plan, [{"paso": "continuar"}])
+
+    def test_clear_sin_terminal_avisa_y_conserva_contexto(self):
+        salida = io.StringIO()
+        cli = chat_cli.ChatCLI(None)
+        cli.mensajes = [{"role": "user", "content": "hola"}]
+        with patch("chat_cli.console", Console(file=salida, force_terminal=False)):
+            cli._comando("/clear")
+        self.assertIn("sin una terminal", salida.getvalue())
+        self.assertEqual(cli.mensajes, [{"role": "user", "content": "hola"}])

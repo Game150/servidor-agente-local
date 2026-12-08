@@ -217,6 +217,7 @@ Dentro del CLI, escribe la URL del servidor o acepta la dirección local
 propuesta; después elige un agente de la lista. Si el servidor pide autenticación,
 el CLI solicita la API key sin mostrarla ni guardarla. El primer mensaje puede
 cargar el motor y usar GPU; elegir el agente no lo precarga.
+La API key utilizada por el CLI debe contener solo caracteres ASCII imprimibles.
 
 En Linux, el lanzador propone por defecto la misma dirección de red que usa
 `iniciar-servidor.sh`. Opcionalmente, `SERVIDOR_URL` cambia la dirección propuesta; `--server URL`
@@ -252,7 +253,9 @@ o `/pegar` y termina con `/fin` o `/end` en una línea aparte; `/cancelar` o
 `/cancel` descarta lo escrito. Tras un fallo, `/discard` descarta
 solo el mensaje pendiente y conserva la conversación anterior; no deshace las
 skills que ya se hayan ejecutado. `/new` y `/exit` piden confirmación antes de
-perder el historial. `/ayuda` muestra todos los alias en español; los comandos
+perder el historial. `/clear` o `/limpiar` limpia solo la pantalla y conserva
+el contexto, la sesión y los turnos pendientes; usa `/new` para iniciar otra
+conversación. `/ayuda` muestra todos los alias en español; los comandos
 originales en inglés siguen disponibles.
 
 Si interrumpes el streaming con Ctrl+C y llegó texto parcial, puedes mantenerlo

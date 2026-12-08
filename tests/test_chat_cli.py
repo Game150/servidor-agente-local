@@ -129,6 +129,45 @@ class ChatCliTests(unittest.TestCase):
         self.assertTrue(all(valor == "Bearer clave-elegida" for valor in autorizaciones[1:]))
         self.assertTrue(preguntar.call_args_list[1].kwargs["password"])
 
+    def test_clave_no_ascii_permite_reintentar_sin_enviarla_ni_exponerla(self):
+        autorizaciones = []
+
+        def responder(solicitud):
+            autorizaciones.append(solicitud.headers.get("authorization"))
+            if solicitud.headers.get("authorization") != "Bearer clave-correcta":
+                return httpx.Response(401, json={"error": {"message": "No autorizado"}})
+            if solicitud.url.path == "/v1/models":
+                return httpx.Response(200, json={"data": [{"id": "uno"}]})
+            if solicitud.url.path == "/agents/uno":
+                return httpx.Response(200, json={"id": "uno", "skills": []})
+            if solicitud.url.path == "/agent/skills":
+                return httpx.Response(200, json={"skills": []})
+            raise AssertionError(f"Solicitud inesperada: {solicitud.url.path}")
+
+        def crear_cliente(url, clave):
+            return ClienteAPI(url, clave, transport=httpx.MockTransport(responder))
+
+        salida = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "chat_cli.ClienteAPI", side_effect=crear_cliente,
+        ), patch("chat_cli.console", Console(file=salida, force_terminal=False)), patch(
+            "chat_cli.Prompt.ask",
+            side_effect=["clave-incorrecta", "clave-inválida", "clave-correcta", "1", "/exit"],
+        ):
+            self.assertEqual(main(["--server", "http://localhost:8000"]), 0)
+
+        self.assertIn("ASCII imprimibles", salida.getvalue())
+        self.assertNotIn("clave-inválida", salida.getvalue())
+        self.assertIsNone(autorizaciones[0])
+        self.assertEqual(autorizaciones[1], "Bearer clave-incorrecta")
+        self.assertTrue(all(valor == "Bearer clave-correcta" for valor in autorizaciones[2:]))
+
+    def test_clave_con_caracteres_de_control_se_rechaza(self):
+        for clave in ("clave\n", "clave\x7f"):
+            with self.subTest(clave=repr(clave)):
+                with self.assertRaisesRegex(ErrorCLI, "ASCII imprimibles"):
+                    ClienteAPI("http://localhost:8000", clave)
+
     def test_error_al_cambiar_agente_conserva_sesion_actual(self):
         def responder(solicitud):
             if solicitud.url.path == "/v1/models":

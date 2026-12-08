@@ -15,7 +15,8 @@ class Comando:
 COMANDOS = (
     Comando("/help", ("/ayuda",), "Muestra esta ayuda.", "", "_cmd_help"),
     Comando("/exit", ("/salir", "/quit"), "Cierra el CLI con confirmación.", "", "_cmd_exit"),
-    Comando("/new", ("/nuevo", "/clear"), "Inicia otra conversación.", "", "_cmd_new"),
+    Comando("/new", ("/nuevo",), "Inicia otra conversación.", "", "_cmd_new"),
+    Comando("/clear", ("/limpiar",), "Limpia la pantalla sin borrar la conversación.", "", "_cmd_clear"),
     Comando("/discard", ("/descartar",), "Descarta el turno pendiente.", "", "_cmd_discard"),
     Comando("/retry", ("/reintentar",), "Reintenta el turno pendiente.", "", "_cmd_retry"),
     Comando("/agent", ("/agente",), "Elige un agente.", "[ID]", "_cmd_agent"),
